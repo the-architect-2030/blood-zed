@@ -41,9 +41,10 @@ compiler and keeps a bundled offline fallback (see
 ### Formatter scope
 
 The formatter is deliberately conservative. It normalizes indentation using
-the parse tree, handles braces/brackets, trims trailing whitespace, preserves
-multiline `"""` strings and comments verbatim, and is idempotent. It does not
-reflow long lines or rewrite tokens.
+the parse tree, handles braces/brackets, collapses repeated inline spaces
+outside strings and comments, trims trailing whitespace, preserves literals
+and comments verbatim, and is idempotent. It does not reflow long lines or
+rewrite tokens.
 
 ### Rename scope
 
@@ -96,6 +97,7 @@ Zed disables some LSP features globally by default. Add these to your Zed
   "inlay_hints": { "enabled": true },
   "languages": {
     "Blood": {
+      "formatter": "language_server",
       "semantic_tokens": "combined",
       "format_on_save": "on",
       "show_completions_on_input": true,
