@@ -1,17 +1,15 @@
-use std::{env, path::PathBuf};
+use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=BLOOD_SOURCE");
-    let root = env::var_os("BLOOD_SOURCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../../blood"))
-        .canonicalize()
-        .expect("Set BLOOD_SOURCE to a Blood checkout");
-    println!("cargo:rustc-env=BLOOD_SOURCE={}", root.display());
-    let grammar = root.join("editors/zed/grammars/blood/src");
+    // Share Zed's pinned parser checkout, prepared by install.sh.
+    let grammar = Path::new("../grammars/blood/src");
+    assert!(
+        grammar.join("parser.c").is_file() && grammar.join("scanner.c").is_file(),
+        "Missing Blood grammar. Run ./install.sh from the blood-zed directory first."
+    );
     println!("cargo:rerun-if-changed={}", grammar.display());
     cc::Build::new()
-        .include(&grammar)
+        .include(grammar)
         .file(grammar.join("parser.c"))
         .file(grammar.join("scanner.c"))
         .warnings(false)

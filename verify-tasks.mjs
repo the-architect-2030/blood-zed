@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 
 const json = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
@@ -12,7 +13,7 @@ const snippet = prefix => {
   return (Array.isArray(body) ? body.join('\n') : body)
     .replace(/\$\{\d+:([^}]*)\}/g, '$1').replace(/\$\d+/g, '');
 };
-const cwd = mkdtempSync('/tmp/opencode/blood-zed-');
+const cwd = mkdtempSync(join(tmpdir(),'blood-zed-tasks-'));
 try {
   writeFileSync(join(cwd,'package.blood'), `Package {
     name: "app"

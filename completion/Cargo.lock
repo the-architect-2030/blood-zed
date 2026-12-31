@@ -25,6 +25,7 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "rayon",
+ "serde",
  "serde_json",
  "tree-sitter",
  "tree-sitter-language",

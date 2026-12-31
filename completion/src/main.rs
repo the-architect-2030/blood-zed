@@ -114,6 +114,16 @@ impl Server {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--export-std")) {
+        let dir = std::env::args_os()
+            .nth(2)
+            .ok_or("usage: blood-completion --export-std <std-directory>")?;
+        index::export_std(
+            Path::new(&dir),
+            std::io::BufWriter::new(std::io::stdout().lock()),
+        )?;
+        return Ok(());
+    }
     let (connection, threads) = Connection::stdio();
     connection.initialize(json!({
         "textDocumentSync": {"openClose":true, "change":1},

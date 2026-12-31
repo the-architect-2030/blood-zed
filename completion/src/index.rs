@@ -1,15 +1,17 @@
 use crate::syntax::{children, field, namespace, parser, text};
 use lsp_types::CompletionItemKind as Kind;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use tree_sitter::{Node, Parser};
 use walkdir::WalkDir;
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Symbol {
     pub kind: Kind,
     pub signature: String,
@@ -199,18 +201,33 @@ pub fn scan(root: &Path, standard: bool) -> BTreeMap<PathBuf, Symbols> {
         .collect()
 }
 
-pub fn standard_library() -> Symbols {
-    let root = std::env::var_os("BLOOD_SOURCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("BLOOD_SOURCE")));
-    let symbols: Symbols = scan(&root.join("std"), true)
-        .into_values()
-        .flatten()
-        .collect();
-    if symbols.is_empty() {
-        eprintln!("No Blood standard library found under {}", root.display());
+// Maintainers regenerate this snapshot when updating the supported Blood release.
+// BTreeMap keeps the output deterministic even when parsing files in parallel.
+pub fn export_std(root: &Path, mut output: impl Write) -> io::Result<()> {
+    let symbols: Symbols = scan(root, true).into_values().flatten().collect();
+    for required in ["std.text.len", "std.Vec", "std.sys.Stdio.write_out"] {
+        if !symbols.contains_key(required) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Missing {required} in {}", root.display()),
+            ));
+        }
     }
-    symbols
+    for entry in symbols {
+        serde_json::to_writer(&mut output, &entry)?;
+        writeln!(output)?;
+    }
+    output.flush()
+}
+
+pub fn standard_library() -> Symbols {
+    include_str!("../std.jsonl")
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<(String, Symbol)>(line)
+                .expect("invalid bundled standard library index")
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -218,20 +235,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn std_names() {
-        for (file, expected) in [
-            ("text.blood", "std.text.len"),
-            ("vec.blood", "std.Vec"),
-            ("sys/host.blood", "std.sys.Stdio.write_out"),
-        ] {
-            let src =
-                fs::read_to_string(Path::new(env!("BLOOD_SOURCE")).join("std").join(file)).unwrap();
-            let tree = parser().parse(&src, None).unwrap();
-            let root = tree.root_node();
-            let map = declarations(root, &src);
-            assert!(map.contains_key(expected), "missing {expected} from {file}");
-            assert!(!map[expected].private);
+    fn bundled_std_names() {
+        let map = standard_library();
+        for expected in ["std.text.len", "std.Vec", "std.sys.Stdio.write_out"] {
             assert!(!map[expected].signature.is_empty());
+        }
+        assert!(map["std.Vec"].prelude);
+        assert!(map["std.sys.Stdio.write_out"]
+            .docs
+            .contains("standard output"));
+        assert!(map.iter().all(|(name, s)| name.starts_with("std.")
+            && !s.private
+            && !name.starts_with("std.rt.")));
+    }
+
+    #[test]
+    fn zed_queries_match_the_parser() {
+        let parser = parser();
+        for query in [
+            include_str!("../../languages/blood/brackets.scm"),
+            include_str!("../../languages/blood/highlights.scm"),
+            include_str!("../../languages/blood/indents.scm"),
+            include_str!("../../languages/blood/outline.scm"),
+        ] {
+            tree_sitter::Query::new(&parser.language().unwrap(), query).unwrap();
         }
     }
 }

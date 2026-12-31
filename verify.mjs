@@ -1,18 +1,23 @@
-// End-to-end stdio check. Only the in-memory document changes.
+// End-to-end stdio check in a disposable package.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const cwd = resolve(here, '../test_0');
+const cwd = mkdtempSync(resolve(tmpdir(), 'blood-zed-lsp-'));
+process.on('exit', () => rmSync(cwd, {recursive:true, force:true}));
 const uri = pathToFileURL(resolve(cwd, 'main.blood')).href;
-const original = readFileSync(resolve(cwd, 'main.blood'), 'utf8');
+const original = 'namespace test_0\npub fn main() {}\n';
+writeFileSync(resolve(cwd,'package.blood'), 'Package { name: "test_0", version: "0.1.0", entry: "test_0.main" }\n');
+writeFileSync(resolve(cwd,'main.blood'), original);
+const target = resolve(here,process.env.CARGO_TARGET_DIR || 'completion/target');
 const native = process.argv[2] === 'native';
 const child = native ? spawn('blood', ['lsp', '--stdio'], {cwd})
-  : spawn(resolve(here, 'completion/target/release/blood-completion'), [], {cwd});
+  : spawn(process.env.BLOOD_COMPLETION || resolve(target, 'release/blood-completion'), [], {cwd});
 child.stderr.pipe(process.stderr);
 const exit = once(child, 'exit');
 const timer = setTimeout(() => { child.kill(); throw Error('LSP timed out'); }, 60000);
