@@ -1,0 +1,5 @@
+[
+  { "label": "Blood: Build", "command": "blood build", "cwd": "$ZED_DIRNAME" },
+  { "label": "Blood: Run", "command": "blood run", "cwd": "$ZED_DIRNAME" },
+  { "label": "Blood: Test", "command": "blood test", "cwd": "$ZED_DIRNAME" }
+]

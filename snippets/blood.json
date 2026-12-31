@@ -1,0 +1,41 @@
+{
+  "Program with standard output": {
+    "prefix": "main",
+    "body": [
+      "pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {",
+      "    std.sys.Stdio.write_out(\"${1:Hello World}!\\n\")?",
+      "    $0",
+      "}"
+    ]
+  },
+  "Write to standard output": {
+    "prefix": "out",
+    "body": "std.sys.Stdio.write_out(\"${1:Hello}\\n\")?$0",
+    "description": "Requires std.sys.Stdio and propagates std.sys.IoError"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": ["${1:priv} fn ${2:name}(${3:x: u64}) -> ${4:u64} {", "    ${0:x}", "}"]
+  },
+  "Unit test": {
+    "prefix": "test",
+    "body": ["test \"${1:description}\" {", "    assert ${0:true}", "}"]
+  },
+  "Structure": {
+    "prefix": "struct",
+    "body": ["pub struct ${1:Name} {", "    pub ${2:field}: ${3:str},", "    $0", "}"]
+  },
+  "Enumeration": {
+    "prefix": "enum",
+    "body": ["pub enum ${1:Name} {", "    ${2:First},", "    ${3:Second},", "    $0", "}"]
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": ["for ${1:i} in ${2:0..10} {", "    $0", "}"]
+  },
+  "Match an option": {
+    "prefix": "match",
+    "body": ["match ${1:value} {", "    .Some(${2:x}) => ${3:x},", "    .None => ${0:0},", "}"]
+  },
+  "Namespace": { "prefix": "ns", "body": "namespace ${1:app}\n\n$0" }
+}

@@ -1,0 +1,17 @@
+id = "blood-tools"
+name = "Blood Tools"
+version = "0.1.0"
+schema_version = 1
+authors = ["Blood Tools contributors"]
+description = "Language servers and snippets for the Blood language extension"
+snippets = ["snippets/blood.json"]
+
+[language_servers.blood-lsp]
+name = "Blood"
+languages = ["Blood"]
+language_ids = { Blood = "blood" }
+
+[language_servers.blood-completion]
+name = "Blood Completion"
+languages = ["Blood"]
+language_ids = { Blood = "blood" }
