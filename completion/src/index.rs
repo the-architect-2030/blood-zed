@@ -11,7 +11,7 @@ use std::{
 use tree_sitter::{Node, Parser};
 use walkdir::WalkDir;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Symbol {
     pub kind: Kind,
     pub signature: String,

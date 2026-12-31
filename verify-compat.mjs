@@ -22,17 +22,21 @@ const fake = join(fakeDir, 'blood');
 const required = [
   ['std.text.len','pub fn std.text.len(s: str) -> u64'],
   ['std.Vec','pub struct std.Vec<T>'],
-  ['std.sys.Stdio.write_out','pub fn std.sys.Stdio.write_out(bytes: [u8]) -> bool'],
+  ['std.sys.Stdio','pub shareable service std.sys.Stdio default std.sys.SystemStdio'],
 ];
 writeFileSync(fake, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
   console.log('blood 9.9.9-fake (#fake, store vintage #fake)');
 } else if (args[0] === 'map' && process.env.FAKE_BLOOD_MAP !== '0') {
-  const sigs = ${JSON.stringify(required.map(([name,sig]) => ({name,sig,kind:name==='std.Vec'?'struct':'fn',visibility:'pub',module:'std',doc:'Required API.'})))};
+  const sigs = ${JSON.stringify(required.map(([name,sig]) => ({name,sig,kind:name==='std.Vec'?'struct':name==='std.sys.Stdio'?'service':'fn',visibility:'pub',module:name==='std.sys.Stdio'?'std/sys':'std',doc:'Required API.'})))};
   for (let i = 0; i < 100; i++) sigs.push({name: 'std.compat.fn' + i, kind: 'fn', visibility: 'pub', module: 'std',
     sig: 'pub fn std.compat.fn' + i + '(x: u64) -> u64', doc: 'Fresh API ' + i + '.'});
   process.stdout.write(JSON.stringify({sigs}));
+} else if (args[0] === 'show' && args[2] === 'std.sys.Stdio') {
+  console.log('pub shareable service std.sys.Stdio default std.sys.SystemStdio');
+  console.log('  fn write_out(bytes: [u8]) fails { std.sys.IoError }');
+  console.log('  fn compat_service(x: u64) -> u64');
 } else {
   process.exit(1);
 }
@@ -102,6 +106,12 @@ try {
       assert(fresh, 'refreshed std index should contain fn42');
       assert.match(fresh.documentation.value, /Fresh API 42/);
       console.log('New compiler API appears:', fresh.label, fresh.detail);
+      const ops = await complete('namespace compat\npub fn main() { std.sys.Stdio.');
+      const out = ops.find(i => i.label === 'write_out');
+      const freshOp = ops.find(i => i.label === 'compat_service');
+      assert(out && /standard output/.test(out.documentation.value));
+      assert(freshOp, 'member operation from show must appear');
+      console.log('Service operations restored:', out.label, freshOp.label);
     });
     assert(existsSync(join(cache, 'std-9.9.9-fake.jsonl')));
     console.log('Versioned std cache created');

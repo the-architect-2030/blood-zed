@@ -10,7 +10,7 @@ completion, hover and navigation, project-wide references and rename, inlay
 hints, quick fixes, semantic tokens, formatting, test discovery, and an LLDB
 debug adapter.
 
-**Status:** Experimental. Tested with Zed 1.34.0 and Blood 0.0.28 on Linux.
+**Status:** Experimental. Tested with Zed 1.34.0 and Blood 0.0.28/0.0.29 on Linux.
 Blood is pre-alpha, so newer compilers may change language syntax. The
 completion server refreshes standard-library metadata from the installed
 compiler and keeps a bundled offline fallback (see
@@ -194,10 +194,13 @@ The extension is designed to keep working when Blood changes:
    `blood --version` at startup.
 2. **Versioned standard-library refresh.** When the installed compiler differs
    from the bundled `0.0.28` snapshot, it runs
-   `blood map --sig --docs --json std.*` and caches the result in
+   `blood map --sig --docs --json std.*`, restores service/trait member
+   operations with `blood show --sig <owner>`, and caches the result in
    `$XDG_CACHE_HOME/blood-zed/std-<version>.jsonl` (usually
    `~/.cache/blood-zed/`). Future compiler changes to standard-library names,
-   signatures, and docs appear without rebuilding the binary.
+   signatures, and docs appear without rebuilding the binary. `blood map`
+   omits service operations in 0.0.29, so the member lookup keeps calls such
+   as `std.sys.Stdio.write_out` discoverable.
 3. **Offline fallback.** If the compiler is missing, old, crashes, or returns
    an unexpected schema, the bundled index remains active. A cached index for
    a version is reused if a later refresh fails.
@@ -270,7 +273,7 @@ your project files. `verify-debug.mjs` skips when `lldb-dap` is unavailable.
 | No inlay hints or semantic colors | Apply the Zed settings above and restart the Blood language servers. |
 | Code lenses do not run tests | Check `blood test` works in the project directory, then click **Run test: name** and inspect the notification. |
 | Debugger will not start | Ensure `lldb-dap` is on PATH, `blood build --dev --symbols` produced the binary, and `program` points at that binary. |
-| Active Blood release is not `0.0.28` | Completion will auto-refresh into the cache. For grammar syntax changes, update the pinned revision and reinstall. |
+| Active Blood release is not `0.0.28` | Completion auto-refreshes into the cache (verified with 0.0.29). For grammar syntax changes, update the pinned revision and reinstall. |
 
 ## Credits
 

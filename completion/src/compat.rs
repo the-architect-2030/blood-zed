@@ -191,10 +191,134 @@ pub fn parse_map(text: &str, bundled: &Symbols) -> Option<Symbols> {
     let rows = value.get("sigs")?.as_array()?;
     let symbols = from_map(rows, bundled);
     (symbols.len() >= 100
-        && ["std.text.len", "std.Vec", "std.sys.Stdio.write_out"]
+        && ["std.text.len", "std.Vec", "std.sys.Stdio"]
             .iter()
             .all(|name| symbols.contains_key(*name)))
     .then_some(symbols)
+}
+
+/// Service and trait operations are members of their owner in `blood map`, not
+/// standalone rows. `blood show --sig <owner>` lists them; add them back so
+/// service calls like `std.sys.Stdio.write_out` stay discoverable.
+pub fn parse_member_ops(
+    owner: &str,
+    module: &str,
+    output: &str,
+    bundled: &Symbols,
+) -> Vec<(String, Symbol)> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("fn ") || trimmed.starts_with("priv fn ") {
+            continue;
+        }
+        let Some(paren) = trimmed.find('(') else {
+            continue;
+        };
+        let head = trimmed[3..paren].trim();
+        let op_name = head.split('<').next().unwrap_or(head).trim();
+        if op_name.is_empty() || op_name.contains(char::is_whitespace) {
+            continue;
+        }
+        let key = format!("{owner}.{op_name}");
+        let signature = format!("pub fn {owner}.{}", &trimmed[3..]);
+        let params: Vec<String> = parameter_list(&signature)
+            .map(|p| {
+                top_level_parts(p)
+                    .into_iter()
+                    .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old = bundled.get(&key);
+        let receiver = params.first().map(|p| param_type(p)).unwrap_or_default();
+        out.push((
+            key,
+            Symbol {
+                kind: lsp_types::CompletionItemKind::FUNCTION,
+                docs: old.map(|s| s.docs.clone()).unwrap_or_default(),
+                ty: return_type(&signature),
+                receiver,
+                params,
+                prelude: old.is_some_and(|s| s.prelude),
+                service: false,
+                private: false,
+                namespace: module.to_owned(),
+                signature,
+            },
+        ));
+    }
+    out
+}
+
+fn add_member_ops(symbols: &mut Symbols, rows: &[Value], bundled: &Symbols, cwd: &Path) -> usize {
+    let owners: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let kind = row.get("kind")?.as_str()?;
+            if !matches!(kind, "service" | "trait" | "bundle") {
+                return None;
+            }
+            if row
+                .get("visibility")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "pub")
+            {
+                return None;
+            }
+            let name = row.get("name")?.as_str()?;
+            if !name.starts_with("std.") || name.starts_with("std.rt.") {
+                return None;
+            }
+            let module = row
+                .get("module")
+                .and_then(Value::as_str)
+                .unwrap_or("std")
+                .replace('/', ".");
+            Some((name.to_owned(), module))
+        })
+        .collect();
+    use rayon::prelude::*;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().ok();
+    let fetch = |(owner, module): &(String, String)| -> (String, String, Option<String>) {
+        let output = Command::new("blood")
+            .args(["show", "--sig", owner])
+            .current_dir(cwd)
+            .output()
+            .ok();
+        let text = output
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok());
+        (owner.clone(), module.clone(), text)
+    };
+    let results: Vec<_> = match &pool {
+        Some(pool) => pool.install(|| owners.par_iter().map(fetch).collect()),
+        None => owners.iter().map(fetch).collect(),
+    };
+    let mut added = 0usize;
+    for (owner, module, text) in results {
+        if let Some(text) = text {
+            let ops = parse_member_ops(&owner, &module, &text, bundled);
+            added += ops.len();
+            for (key, symbol) in ops {
+                symbols.insert(key, symbol);
+            }
+        } else {
+            // Older compilers may not support `show --sig` for a service; keep
+            // the bundled operations for this owner rather than losing them.
+            let prefix = format!("{owner}.");
+            for (key, symbol) in bundled {
+                if key
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.contains('.'))
+                {
+                    symbols.insert(key.clone(), symbol.clone());
+                    added += 1;
+                }
+            }
+        }
+    }
+    added
 }
 
 fn compiler_version() -> Option<String> {
@@ -238,7 +362,14 @@ fn refresh(version: &str, bundled: &Symbols, cwd: &Path) -> Option<Symbols> {
     if !output.status.success() {
         return None;
     }
-    let symbols = parse_map(&String::from_utf8(output.stdout).ok()?, bundled)?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let rows = value.get("sigs")?.as_array()?;
+    let mut symbols = parse_map(&text, bundled)?;
+    let added = add_member_ops(&mut symbols, rows, bundled, cwd);
+    if env::var_os("BLOOD_ZED_DEBUG").is_some() {
+        eprintln!("compat: member operations: {added}");
+    }
     if let Some(path) = cache_file(version) {
         if let Some(dir) = path.parent() {
             if fs::create_dir_all(dir).is_ok() {
@@ -318,5 +449,26 @@ mod tests {
         assert!(map["std.text.len"].docs.contains("length"));
         assert!(!map["std.text.fresh"].private);
         assert_eq!(map["std.sys.Stdio.write_out"].namespace, "std.sys");
+    }
+
+    #[test]
+    fn show_member_ops_restore_service_operations() {
+        let bundled = index::standard_library();
+        let show = "pub shareable service std.sys.Stdio default std.sys.SystemStdio\n  fn write_out(bytes: [u8]) fails { IoError }\n  fn fresh_out(x: u64) -> u64\n  priv fn hidden()\n";
+        let ops = parse_member_ops("std.sys.Stdio", "std.sys", show, &bundled);
+        let map: Symbols = ops.into_iter().collect();
+        assert!(map.contains_key("std.sys.Stdio.write_out"));
+        assert!(map.contains_key("std.sys.Stdio.fresh_out"));
+        assert!(!map.contains_key("std.sys.Stdio.hidden"));
+        assert_eq!(map["std.sys.Stdio.write_out"].params, ["bytes: [u8]"]);
+        assert!(map["std.sys.Stdio.write_out"]
+            .docs
+            .contains("standard output"));
+        assert_eq!(
+            map["std.sys.Stdio.write_out"].signature,
+            "pub fn std.sys.Stdio.write_out(bytes: [u8]) fails { IoError }"
+        );
+        assert_eq!(map["std.sys.Stdio.fresh_out"].ty, "u64");
+        assert_eq!(map["std.sys.Stdio.fresh_out"].namespace, "std.sys");
     }
 }
