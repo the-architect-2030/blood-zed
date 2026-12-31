@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Blood LLDB debug session",
+  "description": "Launch or attach to a Blood binary built with --dev --symbols using lldb-dap.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string",
+      "enum": ["launch", "attach"],
+      "default": "launch",
+      "description": "Start a new process or attach to an existing process."
+    },
+    "program": {
+      "type": "string",
+      "description": "Path to the Blood binary to debug. Set it with the build task or build with `blood build --dev --symbols`."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Arguments passed to the Blood program."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "Working directory for the debuggee. Defaults to the worktree root."
+    },
+    "stopOnEntry": {
+      "type": "boolean",
+      "default": false,
+      "description": "Stop at the first executable line."
+    },
+    "processId": {
+      "type": "integer",
+      "description": "Process ID for attach requests."
+    }
+  },
+  "required": ["request"]
+}

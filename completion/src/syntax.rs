@@ -1,3 +1,4 @@
+use lsp_types::{Position, Range};
 use tree_sitter::{Node, Parser};
 use tree_sitter_language::LanguageFn;
 
@@ -37,4 +38,66 @@ pub fn namespace(node: Node, src: &str) -> String {
 
 pub fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(Some(node), |n| n.parent())
+}
+
+/// Reusable line-start table for converting many offsets in one document.
+pub struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    pub fn new(src: &str) -> Self {
+        let mut starts = vec![0];
+        starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
+        Self { starts }
+    }
+
+    pub fn position(&self, src: &str, byte: usize) -> Position {
+        let byte = byte.min(src.len());
+        let line = self
+            .starts
+            .partition_point(|&start| start <= byte)
+            .saturating_sub(1);
+        let start = self.starts[line];
+        Position {
+            line: line as u32,
+            character: src[start..byte].encode_utf16().count() as u32,
+        }
+    }
+}
+
+/// Converts a UTF-8 byte offset into an LSP UTF-16 position.
+pub fn position(src: &str, byte: usize) -> Position {
+    let byte = byte.min(src.len());
+    let line_start = src[..byte].rfind('\n').map_or(0, |i| i + 1);
+    Position {
+        line: src[..line_start].bytes().filter(|&b| b == b'\n').count() as u32,
+        character: src[line_start..byte].encode_utf16().count() as u32,
+    }
+}
+
+/// Converts an LSP UTF-16 position into a byte offset in `src`.
+pub fn offset(src: &str, pos: Position) -> Option<usize> {
+    let start = if pos.line == 0 {
+        0
+    } else {
+        src.match_indices('\n').nth(pos.line as usize - 1)?.0 + 1
+    };
+    let mut remaining = pos.character as usize;
+    let mut at = start;
+    for c in src[start..].split('\n').next()?.chars() {
+        if remaining == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(c.len_utf16())?;
+        at += c.len_utf8();
+    }
+    (remaining == 0).then_some(at)
+}
+
+pub fn range(src: &str, start: usize, end: usize) -> Range {
+    Range {
+        start: position(src, start),
+        end: position(src, end),
+    }
 }

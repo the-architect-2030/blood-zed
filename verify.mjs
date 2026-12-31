@@ -1,5 +1,5 @@
 // End-to-end stdio check in a disposable package.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -24,6 +24,7 @@ const timer = setTimeout(() => { child.kill(); throw Error('LSP timed out'); }, 
 const pending = new Map();
 let bytes = Buffer.alloc(0), next = 0, version = 1;
 const diagnostics = [];
+const messages = [];
 child.stdout.on('data', chunk => {
   bytes = Buffer.concat([bytes,chunk]);
   for (;;) {
@@ -35,10 +36,11 @@ child.stdout.on('data', chunk => {
     const msg = JSON.parse(bytes.toString('utf8',header+4,end));
     bytes = bytes.subarray(end);
     if (msg.method === 'textDocument/publishDiagnostics') diagnostics.push(msg.params);
+    if (msg.method === 'window/showMessage') messages.push(msg.params);
     if (msg.id != null) {
-      assert(!msg.error, JSON.stringify(msg.error));
-      pending.get(msg.id)(msg.result);
+      const {resolve, reject} = pending.get(msg.id);
       pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result);
     }
   }
 });
@@ -47,7 +49,7 @@ function send(method,params,id) {
   child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 }
 function request(method,params) {
-  return new Promise(resolve => { pending.set(++next,resolve); send(method,params,next); });
+  return new Promise((resolve,reject) => { pending.set(++next,{resolve,reject}); send(method,params,next); });
 }
 function change(text) {
   send('textDocument/didChange',{textDocument:{uri,version:++version},contentChanges:[{text}]});
@@ -82,7 +84,7 @@ try {
     const fixture = `namespace test_0
 pub struct Person { pub name: str, pub age: u64 }
 /// Format this person's name.
-pub fn Person.greet(p: Person, prefix: str) -> str { p.name }
+pub fn Person.greet(p: Person, prefix: str) -> str { p.name.clone() }
 pub fn Person.create() -> Person { Person { name: "Ada", age: 20 } }
 pub fn demo(arg: Person) {
     let message = "Hello 🌎"
@@ -141,6 +143,104 @@ pub fn demo(arg: Person) {
     await check('let book = other.lib.read()\n    book.', ['title']);
     send('textDocument/didClose',{textDocument:{uri:other}});
     assert.deepEqual(await ask('other.lib.'),[]);
+
+    // Phase 3/4 features on one representative Blood package.
+    const feature = `namespace test_0
+pub struct Person { pub name: str, pub age: u64 }
+pub fn Person.greet(p: Person, prefix: str) -> str { p.name.clone() }
+pub fn Person.create() -> Person { Person { name: "Ada", age: 20 } }
+pub fn demo(arg: Person) {
+    let local = Person.create()
+    let text = local.greet("Hi")
+}
+test "greets" {
+    let person = Person.create()
+    let result = person.greet("Hello")
+    assert result == "Ada"
+}
+`;
+    const at = (text, snippet, offset=0) => text.indexOf(snippet) + offset;
+    const requestAt = (method, text, index, extra={}) =>
+      request(method, {textDocument:{uri}, position:position(text,index).position, ...extra});
+    change(feature);
+
+    const sem = await request('textDocument/semanticTokens/full',{textDocument:{uri}});
+    assert(sem.data.length > 0 && sem.data.length % 5 === 0);
+    console.log(`Semantic tokens: ${sem.data.length/5} tokens`);
+    assert(init.capabilities.semanticTokensProvider.legend.tokenTypes.includes('function'));
+    assert(init.capabilities.semanticTokensProvider.legend.tokenTypes.includes('method'));
+
+    const hints = await request('textDocument/inlayHint',{textDocument:{uri},range:{start:{line:0,character:0},end:{line:100,character:0}}});
+    const labels = hints.map(h => h.label);
+    console.log('Inlay hints:', labels);
+    assert(labels.includes(': Person'));
+    assert(labels.includes(': str'));
+    assert(labels.includes('prefix:'));
+
+    const localRefs = await requestAt('textDocument/references', feature, at(feature,'let local') + 4);
+    assert.equal(localRefs.length, 2);
+    const greetRefs = await requestAt('textDocument/references', feature, at(feature,'Person.greet') + 7);
+    console.log('References to greet:', greetRefs.length);
+    assert(greetRefs.length >= 3);
+    assert(greetRefs.every(r => r.uri === uri));
+
+    const prepared = await requestAt('textDocument/prepareRename', feature, at(feature,'let local') + 4);
+    assert.equal(prepared.placeholder, 'local');
+    const renamed = await requestAt('textDocument/rename', feature, at(feature,'let local') + 4, {newName:'person_local'});
+    assert.equal(renamed.changes[uri].length, 2);
+    const greetRename = await requestAt('textDocument/rename', feature, at(feature,'Person.greet') + 7, {newName:'welcome'});
+    assert.equal(greetRename.changes[uri].length, 3);
+    assert(greetRename.changes[uri].every(e => e.newText === 'welcome'));
+    const lenses = await request('textDocument/codeLens',{textDocument:{uri}});
+    console.log('Code lenses:', lenses.map(l => l.command.title));
+    assert(lenses.some(l => l.command.title === 'Run test: greets' && l.command.command === 'blood.runTest'));
+
+    // Quick fix adds a missing needs clause; applying it must compile.
+    const broken = `namespace test_0
+pub fn main() fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Hi\\n")?
+}
+`;
+    change(broken);
+    const diag = {range:{start:{line:2,character:4},end:{line:2,character:40}},severity:1,code:'service_wiring',source:'blood',
+      message:'rejected service_wiring: this call needs `std.sys.Stdio`, which the enclosing definition does not hold — write `needs { std.sys.Stdio }` on it'};
+    const actions = await request('textDocument/codeAction',{textDocument:{uri},range:diag.range,context:{diagnostics:[diag]}});
+    assert.equal(actions.length, 1);
+    assert.match(actions[0].title, /needs \{ std\.sys\.Stdio \}/);
+    const edit = actions[0].edit.changes[uri][0];
+    const startOff = broken.split('\n').slice(0, edit.range.start.line).join('\n').length + 1 + edit.range.start.character;
+    const fixed = broken.slice(0, startOff) + edit.newText + broken.slice(startOff);
+    assert.match(fixed, /needs \{ std\.sys\.Stdio \}/);
+    writeFileSync(resolve(cwd,'main.blood'), fixed);
+    execFileSync('blood',['check'],{cwd,stdio:'pipe'});
+    console.log('Quick fix applied and blood check passed');
+    let stdRenameRefused = false;
+    try {
+      await requestAt('textDocument/prepareRename', broken, at(broken,'write_out'));
+    } catch (e) {
+      stdRenameRefused = /standard library/i.test(e.message);
+    }
+    assert(stdRenameRefused, 'renaming a std symbol must be refused');
+
+    const ugly = 'namespace test_0\npub fn main() {\nlet x = 1\nif true {\nlet y = 2   \n}\n}\n';
+    change(ugly);
+    const fmt = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
+    assert.equal(fmt.length, 1);
+    assert.equal(fmt[0].newText, 'namespace test_0\npub fn main() {\n    let x = 1\n    if true {\n        let y = 2\n    }\n}\n');
+    change(fmt[0].newText);
+    const fmt2 = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
+    assert.deepEqual(fmt2, []);
+    console.log('Formatter normalized indentation and is idempotent');
+
+    writeFileSync(resolve(cwd,'main.blood'), feature);
+    change(feature);
+    await request('workspace/executeCommand',{command:'blood.runTest',arguments:lenses[0].command.arguments});
+    const deadline = Date.now() + 30000;
+    while (!messages.some(m => /Blood test 'greets'/.test(m.message)) && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert(messages.some(m => /Blood test 'greets' passed/.test(m.message)), JSON.stringify(messages));
+    console.log('Test discovery command:', messages.find(m => /Blood test 'greets'/.test(m.message)).message.split('\n')[0]);
   }
   send('textDocument/didClose',{textDocument:{uri}});
   await request('shutdown',null);

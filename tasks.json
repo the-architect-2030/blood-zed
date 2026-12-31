@@ -1,5 +1,7 @@
 [
   { "label": "Blood: Build", "command": "blood build", "cwd": "$ZED_DIRNAME" },
   { "label": "Blood: Run", "command": "blood run", "cwd": "$ZED_DIRNAME" },
-  { "label": "Blood: Test", "command": "blood test", "cwd": "$ZED_DIRNAME" }
+  { "label": "Blood: Test", "command": "blood test", "cwd": "$ZED_DIRNAME" },
+  { "label": "Blood: Build Debug Symbols", "command": "blood build --dev --symbols -o $ZED_WORKTREE_ROOT/target/debug/blood-app", "cwd": "$ZED_DIRNAME" },
+  { "label": "Blood: List Tests", "command": "blood test --list", "cwd": "$ZED_DIRNAME" }
 ]

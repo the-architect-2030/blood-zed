@@ -518,3 +518,119 @@ pub fn answer(
     }
     Some(Value::Array(items.into_values().collect()))
 }
+
+fn walk(node: Node, visit: &mut impl FnMut(Node)) {
+    visit(node);
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk(child, visit);
+    }
+}
+
+fn query_at<'a>(src: &'a str, sources: Vec<&'a Symbols>, node: Node) -> Query<'a> {
+    let ns = ancestors(node)
+        .last()
+        .map(|root| {
+            children(root)
+                .take_while(|n| n.start_byte() < node.start_byte())
+                .filter(|n| n.kind() == "namespace_item")
+                .last()
+                .map(|n| namespace(n, src))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let mut query = Query {
+        ns,
+        src,
+        sources,
+        locals: BTreeMap::new(),
+    };
+    let chain: Vec<_> = ancestors(node).collect();
+    query.scopes(&chain, node.start_byte());
+    query
+}
+
+fn valid_ident(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && text != "_"
+}
+
+/// Type hints for unannotated `let` bindings and parameter labels for resolved
+/// calls. Hints are inferred from the same declarations used by completion.
+pub fn inlay_hints(parser: &mut Parser, src: &str, sources: Vec<&Symbols>) -> Vec<Value> {
+    let Some(tree) = parser.parse(src, None) else {
+        return Vec::new();
+    };
+    let mut hints = Vec::new();
+    let mut seen = std::collections::HashSet::<(u32, u32)>::new();
+    walk(tree.root_node(), &mut |node| match node.kind() {
+        "let_statement" => {
+            if node.child_by_field_name("type").is_some() {
+                return;
+            }
+            let (Some(pattern), Some(value)) = (
+                node.child_by_field_name("pattern"),
+                node.child_by_field_name("value"),
+            ) else {
+                return;
+            };
+            let name = text(pattern, src);
+            if !valid_ident(name) {
+                return;
+            }
+            let query = query_at(src, sources.clone(), pattern);
+            let ty = query.infer(value);
+            if ty.is_empty() || ty.contains(' ') {
+                return;
+            }
+            let display = ty.strip_prefix(&format!("{}.", query.ns)).unwrap_or(&ty);
+            let pos = crate::syntax::position(src, pattern.end_byte());
+            if seen.insert((pos.line, pos.character)) {
+                hints.push(json!({
+                    "position": pos,
+                    "label": format!(": {display}"),
+                    "kind": 1, // Type
+                }));
+            }
+        }
+        "call_expr" | "generic_call_expr" => {
+            let Some(callee) = node.child_by_field_name("function") else {
+                return;
+            };
+            let query = query_at(src, sources.clone(), callee);
+            let Some((symbol, method)) = query.function(callee) else {
+                return;
+            };
+            let args: Vec<_> = children(node).filter(|n| n.kind() == "argument").collect();
+            for (index, arg) in args.into_iter().enumerate() {
+                let param = symbol.params.get(index + usize::from(method));
+                let Some(param) = param else { continue };
+                let name = param
+                    .split(':')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("");
+                if !valid_ident(name) {
+                    continue;
+                }
+                let pos = crate::syntax::position(src, arg.start_byte());
+                if seen.insert((pos.line, pos.character)) {
+                    hints.push(json!({
+                        "position": pos,
+                        "label": format!("{name}:"),
+                        "kind": 2, // Parameter
+                        "paddingRight": true,
+                    }));
+                }
+            }
+        }
+        _ => {}
+    });
+    hints
+}

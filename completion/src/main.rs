@@ -1,19 +1,25 @@
+mod compat;
+mod format;
 mod index;
 mod query;
+mod refactor;
 mod syntax;
 
-use index::{declarations, read_file, scan, Symbols};
+use index::{read_source, scan_sources, source_file, SourceFile, Symbols};
 use lsp_server::{Connection, Message, Notification, Response};
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams, Position,
     TextDocumentPositionParams, Url,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    process::Command,
 };
 
+#[derive(Clone)]
 struct Document {
     text: String,
     project: PathBuf,
@@ -21,7 +27,7 @@ struct Document {
 
 #[derive(Default)]
 struct Project {
-    files: BTreeMap<PathBuf, Symbols>,
+    files: BTreeMap<PathBuf, SourceFile>,
 }
 
 struct Server {
@@ -31,11 +37,66 @@ struct Server {
     parser: tree_sitter::Parser,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocPos {
+    text_document: lsp_types::TextDocumentIdentifier,
+    position: Position,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocParams {
+    text_document: lsp_types::TextDocumentIdentifier,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReferencesParams {
+    text_document: lsp_types::TextDocumentIdentifier,
+    position: Position,
+    #[serde(default)]
+    context: ReferencesContext,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReferencesContext {
+    #[serde(default = "default_true")]
+    include_declaration: bool,
+}
+
+impl Default for ReferencesContext {
+    fn default() -> Self {
+        Self {
+            include_declaration: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameParams {
+    text_document: lsp_types::TextDocumentIdentifier,
+    position: Position,
+    new_name: String,
+}
+
 fn project_dir(file: &Path) -> Option<PathBuf> {
     file.ancestors()
         .skip(1)
         .find(|p| p.join("package.blood").is_file() || p.join("workspace.blood").is_file())
         .map(Path::to_owned)
+}
+
+fn project_root_for_file(file: &Path) -> PathBuf {
+    project_dir(file)
+        .or_else(|| file.parent().map(Path::to_owned))
+        .unwrap_or_default()
 }
 
 impl Server {
@@ -48,12 +109,10 @@ impl Server {
             .projects
             .entry(project.clone())
             .or_insert_with(|| Project {
-                files: root.map(|p| scan(&p, false)).unwrap_or_default(),
+                files: root.as_ref().map(|p| scan_sources(p)).unwrap_or_default(),
             });
-        if let Some(tree) = self.parser.parse(&text, None) {
-            data.files
-                .insert(file, declarations(tree.root_node(), &text));
-        }
+        data.files
+            .insert(file, source_file(&mut self.parser, text.clone()));
         self.documents.insert(uri, Document { text, project });
     }
 
@@ -87,8 +146,8 @@ impl Server {
                         self.projects.remove(&doc.project);
                     } else if let Some(project) = self.projects.get_mut(&doc.project) {
                         project.files.remove(&file);
-                        if let Some(symbols) = read_file(&mut self.parser, &file) {
-                            project.files.insert(file, symbols);
+                        if let Some(source) = read_source(&mut self.parser, &file) {
+                            project.files.insert(file, source);
                         }
                     }
                 }
@@ -98,18 +157,197 @@ impl Server {
         Ok(())
     }
 
-    fn query(&mut self, p: TextDocumentPositionParams, signature: bool) -> Option<Value> {
-        let uri = p.text_document.uri;
-        let doc = self.documents.get(&uri)?;
+    fn document_files(
+        &self,
+        uri: &Url,
+    ) -> Option<(&Document, PathBuf, &BTreeMap<PathBuf, SourceFile>)> {
+        let doc = self.documents.get(uri)?;
         let file = uri.to_file_path().ok()?;
         let files = &self.projects.get(&doc.project)?.files;
-        let sources = files
-            .get(&file)
+        Some((doc, file, files))
+    }
+
+    fn sources<'a>(
+        files: &'a BTreeMap<PathBuf, SourceFile>,
+        file: &Path,
+        std: &'a Symbols,
+    ) -> Vec<&'a Symbols> {
+        files
+            .get(file)
             .into_iter()
-            .chain(files.iter().filter(|(k, _)| **k != file).map(|(_, v)| v))
-            .chain([&self.std])
-            .collect();
-        query::answer(&mut self.parser, &doc.text, p.position, sources, signature)
+            .map(|f| &f.symbols)
+            .chain(
+                files
+                    .iter()
+                    .filter(|(k, _)| k.as_path() != file)
+                    .map(|(_, v)| &v.symbols),
+            )
+            .chain([std])
+            .collect()
+    }
+
+    fn completion(&self, params: &Value, signature: bool) -> Result<Value, String> {
+        let p: TextDocumentPositionParams =
+            serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        let sources = Self::sources(files, &file, &self.std);
+        let mut parser = syntax::parser();
+        Ok(
+            query::answer(&mut parser, &doc.text, p.position, sources, signature)
+                .unwrap_or(json!([])),
+        )
+    }
+
+    fn references(&self, params: &Value) -> Result<Value, String> {
+        let p: ReferencesParams =
+            serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        let mut parser = syntax::parser();
+        refactor::references(
+            &mut parser,
+            files,
+            &self.std,
+            &file,
+            &doc.text,
+            p.position,
+            p.context.include_declaration,
+        )
+    }
+
+    fn prepare_rename(&self, params: &Value) -> Result<Value, String> {
+        let p: DocPos = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        refactor::prepare_rename(files, &self.std, &file, &doc.text, p.position)
+    }
+
+    fn rename(&self, params: &Value) -> Result<Value, String> {
+        let p: RenameParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        refactor::rename(files, &self.std, &file, &doc.text, p.position, &p.new_name)
+    }
+
+    fn inlay_hints(&self, params: &Value) -> Result<Value, String> {
+        let p: DocParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        let sources = Self::sources(files, &file, &self.std);
+        let mut parser = syntax::parser();
+        Ok(Value::Array(query::inlay_hints(
+            &mut parser,
+            &doc.text,
+            sources,
+        )))
+    }
+
+    fn code_actions(&self, params: &Value) -> Result<Value, String> {
+        let p: DocParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, _, _) = self.document_files(&uri).ok_or("Document is not open")?;
+        Ok(refactor::code_actions(&doc.text, &uri, params))
+    }
+
+    fn semantic_tokens(&self, params: &Value) -> Result<Value, String> {
+        let p: DocParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        Ok(refactor::semantic_tokens(
+            &doc.text, files, &file, &self.std,
+        ))
+    }
+
+    fn formatting(&self, params: &Value) -> Result<Value, String> {
+        let p: DocParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, _, _) = self.document_files(&uri).ok_or("Document is not open")?;
+        Ok(format::formatting_edits(&doc.text, &uri))
+    }
+
+    fn code_lenses(&self, params: &Value) -> Result<Value, String> {
+        let p: DocParams = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+        let uri = p.text_document.uri;
+        let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        Ok(refactor::code_lenses(&doc.text, &uri, files, &file))
+    }
+
+    fn execute_command(
+        &self,
+        params: &Value,
+        sender: impl Fn(Message) + Send + 'static,
+    ) -> Result<Value, String> {
+        let command = params.get("command").and_then(Value::as_str).unwrap_or("");
+        if command != "blood.runTest" {
+            return Err(format!("Unsupported command: {command}"));
+        }
+        let arg = params
+            .pointer("/arguments/0")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let file = arg.get("file").and_then(Value::as_str).map(PathBuf::from);
+        let name = arg
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let Some(file) = file else {
+            return Err("Missing test file".into());
+        };
+        let cwd = project_root_for_file(&file);
+        // Run in the background so the editor stays responsive; report the
+        // verdict through a standard LSP message.
+        std::thread::spawn(move || {
+            let output = Command::new("blood")
+                .args(["test", "-k", &name])
+                .current_dir(&cwd)
+                .output();
+            let (kind, message) = match output {
+                Ok(out) if out.status.success() => {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    (3, format!("Blood test '{name}' passed\n{}", text.trim()))
+                }
+                Ok(out) => {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    (
+                        1,
+                        format!("Blood test '{name}' failed\n{}{}", text.trim(), err.trim()),
+                    )
+                }
+                Err(e) => (1, format!("Could not run Blood test '{name}': {e}")),
+            };
+            let notification = Notification {
+                method: "window/showMessage".into(),
+                params: json!({"type": kind, "message": message.chars().take(4000).collect::<String>()}),
+            };
+            sender(notification.into());
+        });
+        Ok(Value::Null)
+    }
+
+    fn handle_request(
+        &self,
+        method: &str,
+        params: Value,
+        sender: impl Fn(Message) + Send + 'static,
+    ) -> Result<Value, (i32, String)> {
+        let result = match method {
+            "textDocument/completion" => self.completion(&params, false),
+            "textDocument/signatureHelp" => self.completion(&params, true),
+            "textDocument/references" => self.references(&params),
+            "textDocument/prepareRename" => self.prepare_rename(&params),
+            "textDocument/rename" => self.rename(&params),
+            "textDocument/inlayHint" => self.inlay_hints(&params),
+            "textDocument/codeAction" => self.code_actions(&params),
+            "textDocument/semanticTokens/full" => self.semantic_tokens(&params),
+            "textDocument/formatting" => self.formatting(&params),
+            "textDocument/codeLens" => self.code_lenses(&params),
+            "workspace/executeCommand" => self.execute_command(&params, sender),
+            _ => return Err((-32601, "Unsupported request".into())),
+        };
+        result.map_err(|e| (-32602, e))
     }
 }
 
@@ -126,12 +364,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (connection, threads) = Connection::stdio();
     connection.initialize(json!({
-        "textDocumentSync": {"openClose":true, "change":1},
+        "textDocumentSync": {"openClose":true, "change":1, "save":{"includeText":false}},
         "completionProvider":{"triggerCharacters":["."]},
-        "signatureHelpProvider":{"triggerCharacters":["(",","]}
+        "signatureHelpProvider":{"triggerCharacters":["(",","]},
+        "referencesProvider":true,
+        "renameProvider":{"prepareProvider":true},
+        "inlayHintProvider":true,
+        "codeActionProvider":{"codeActionKinds":["quickfix"]},
+        "semanticTokensProvider":{
+            "legend":{
+                "tokenTypes":["namespace","type","struct","enum","interface","typeParameter","parameter","variable","property","enumMember","function","method","keyword"],
+                "tokenModifiers":["declaration","defaultLibrary"]
+            },
+            "full":true
+        },
+        "documentFormattingProvider":true,
+        "codeLensProvider":{"resolveProvider":false},
+        "executeCommandProvider":{"commands":["blood.runTest"]}
     }))?;
+    let cwd = std::env::current_dir().unwrap_or_default();
     let mut server = Server {
-        std: index::standard_library(),
+        std: compat::load(&cwd),
         parser: syntax::parser(),
         projects: BTreeMap::new(),
         documents: BTreeMap::new(),
@@ -142,17 +395,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if connection.handle_shutdown(&req)? {
                     break;
                 }
-                let reply = match req.method.as_str() {
-                    "textDocument/completion" | "textDocument/signatureHelp" => {
-                        match serde_json::from_value(req.params) {
-                            Ok(p) => Response::new_ok(
-                                req.id,
-                                server.query(p, req.method == "textDocument/signatureHelp"),
-                            ),
-                            Err(e) => Response::new_err(req.id, -32602, e.to_string()),
-                        }
-                    }
-                    _ => Response::new_err(req.id, -32601, "Unsupported request".into()),
+                let sender = connection.sender.clone();
+                let reply = match server.handle_request(&req.method, req.params, move |message| {
+                    let _ = sender.send(message);
+                }) {
+                    Ok(value) => Response::new_ok(req.id, value),
+                    Err((code, message)) => Response::new_err(req.id, code, message),
                 };
                 connection.sender.send(reply.into())?;
             }

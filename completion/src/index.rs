@@ -165,6 +165,58 @@ pub fn read_file(parser: &mut Parser, path: &Path) -> Option<Symbols> {
     Some(declarations(tree.root_node(), &src))
 }
 
+#[derive(Debug)]
+pub struct SourceFile {
+    pub text: String,
+    pub symbols: Symbols,
+}
+
+pub fn source_file(parser: &mut Parser, text: String) -> SourceFile {
+    let symbols = parser
+        .parse(&text, None)
+        .map(|tree| declarations(tree.root_node(), &text))
+        .unwrap_or_default();
+    SourceFile { text, symbols }
+}
+
+pub fn read_source(parser: &mut Parser, path: &Path) -> Option<SourceFile> {
+    Some(source_file(parser, fs::read_to_string(path).ok()?))
+}
+
+fn project_paths(root: &Path) -> Vec<PathBuf> {
+    WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !name.starts_with('.')
+                && !matches!(
+                    name.as_ref(),
+                    "target" | "node_modules" | "dist" | "build" | "vendor"
+                )
+        })
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy();
+            e.file_type().is_file()
+                && name.ends_with(".blood")
+                && !matches!(name.as_ref(), "workspace.blood" | "package.blood")
+        })
+        .map(|e| e.into_path())
+        .collect()
+}
+
+/// Reads the project's Blood files once; callers update changed open buffers
+/// in place instead of rescanning the tree.
+pub fn scan_sources(root: &Path) -> BTreeMap<PathBuf, SourceFile> {
+    project_paths(root)
+        .into_par_iter()
+        .map_init(parser, |p, path| {
+            read_source(p, &path).map(|source| (path, source))
+        })
+        .flatten()
+        .collect()
+}
+
 pub fn scan(root: &Path, standard: bool) -> BTreeMap<PathBuf, Symbols> {
     let paths: Vec<_> = WalkDir::new(root)
         .into_iter()
@@ -230,6 +282,24 @@ pub fn standard_library() -> Symbols {
         .collect()
 }
 
+pub fn read_index(text: &str) -> io::Result<Symbols> {
+    let mut symbols = Symbols::new();
+    for line in text.lines() {
+        let (name, symbol) = serde_json::from_str(line)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        symbols.insert(name, symbol);
+    }
+    Ok(symbols)
+}
+
+pub fn write_index(mut output: impl Write, symbols: &Symbols) -> io::Result<()> {
+    for (name, symbol) in symbols {
+        serde_json::to_writer(&mut output, &(name, symbol))?;
+        writeln!(output)?;
+    }
+    output.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +317,15 @@ mod tests {
         assert!(map.iter().all(|(name, s)| name.starts_with("std.")
             && !s.private
             && !name.starts_with("std.rt.")));
+    }
+
+    #[test]
+    fn semantic_rules_are_valid_json() {
+        let rules: serde_json::Value = serde_json::from_str(include_str!(
+            "../../languages/blood/semantic_token_rules.json"
+        ))
+        .unwrap();
+        assert!(rules.as_array().is_some_and(|r| !r.is_empty()));
     }
 
     #[test]

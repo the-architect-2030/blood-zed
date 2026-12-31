@@ -1,0 +1,33 @@
+name: checks
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: ./install.sh
+      - name: Rust tests
+        run: cargo test --locked --release --manifest-path completion/Cargo.toml
+      - name: WASM build
+        run: cargo build --locked --release --target wasm32-wasip2
+      - name: Language server feature checks
+        run: node verify.mjs
+      - name: Future compiler index compatibility
+        run: node verify-compat.mjs
+      - name: Snippets and tasks
+        run: node verify-tasks.mjs
+      - name: Debugger breakpoint check
+        run: |
+          command -v lldb-dap >/dev/null || (sudo apt-get update && sudo apt-get install -y lldb)
+          node verify-debug.mjs

@@ -28,11 +28,12 @@ try {
   execFileSync('blood',['check'],{cwd,stdio:'inherit'});
   for (const {label,command, cwd:directory} of tasks) {
     assert.equal(directory,'$ZED_DIRNAME');
-    const [binary,verb] = command.split(' ');
+    const parts = command.replaceAll('$ZED_WORKTREE_ROOT',cwd).split(' ');
+    const [binary,verb,...args] = parts;
     assert.equal(binary,'blood');
     assert(['build','run','test'].includes(verb));
     console.log(label);
-    execFileSync(binary,[verb],{cwd,stdio:'inherit'});
+    execFileSync(binary,[verb,...args],{cwd,stdio:'inherit'});
   }
   console.log(`PASS: ${snippets.length} snippets and ${tasks.length} tasks`);
 } finally {

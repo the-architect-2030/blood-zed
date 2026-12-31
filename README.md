@@ -1,37 +1,65 @@
 # Blood Tools for Zed
 
-Blood Tools brings **syntax highlighting, autocomplete, signature help, and
-compiler diagnostics** to [Blood](https://github.com/anomalyco/blood) in
-[Zed](https://zed.dev/). Install one extension from this repository. You
-don't need the Blood source tree or a separate syntax extension.
+Blood Tools brings a complete editing experience for
+[Blood](https://github.com/anomalyco/blood) to [Zed](https://zed.dev/).
+Install one extension from this repository; you do not need the Blood source
+tree or a separate syntax extension.
 
-Type `std.sys.Stdio.` to discover available operations, or `message.` to see
-string methods after `let message = "Hello"`. Select a suggestion to see its
-signature and any documentation from the source.
+It includes syntax highlighting and indentation, compiler diagnostics,
+completion, hover and navigation, project-wide references and rename, inlay
+hints, quick fixes, semantic tokens, formatting, test discovery, and an LLDB
+debug adapter.
 
-**Status:** Experimental, installed from source as a Zed development extension.
-Tested on Linux with Zed 1.34.0 and Blood 0.0.28. Blood is in pre-alpha, so
-other compiler and standard library versions may behave differently.
+**Status:** Experimental. Tested with Zed 1.34.0 and Blood 0.0.28 on Linux.
+Blood is pre-alpha, so newer compilers may change language syntax. The
+completion server refreshes standard-library metadata from the installed
+compiler and keeps a bundled offline fallback (see
+[Future Blood versions](#future-blood-versions)).
 
-## What works
+## Features
 
-| Feature | What you can do |
-| --- | --- |
-| Language support | Highlight Blood syntax, match brackets, indent code, toggle comments, and navigate the outline. |
-| Completion | Browse standard library and project namespaces, local variables, parameters, struct fields, and methods. |
-| Context-aware suggestions | See fields still missing from a struct initializer, services in `needs`, and variables visible in the current scope. |
-| Signatures and docs | Inspect function parameters, return types, and `///` documentation while typing a call. |
-| Diagnostics | See compiler errors as you edit, including missing services and type errors. |
-| Navigation | Hover over symbols, jump to definitions, search document and workspace symbols, and fold code. |
-| Snippets | Expand nine templates for common Blood constructs. |
-| Optional tasks | Build, run, and test a Blood project from Zed's task picker. |
+| Phase | Feature | What you get |
+| --- | --- | --- |
+| 1 | Language support | Blood syntax highlighting, brackets, indentation, comment toggling, outline. |
+| 1 | Diagnostics and navigation | Compiler errors while editing, hover docs, go to definition, document/workspace symbols, folding. |
+| 1 | Completion | Standard library and project namespaces, locals, parameters, fields and methods, with signatures and docs. |
+| 1 | Snippets | `ns`, `main`, `out`, `fn`, `test`, `struct`, `enum`, `for`, `match`. |
+| 1 | Tasks | Build, run, test, build with debug symbols, list tests. |
+| 2 | Context-aware completion | Missing struct fields, services in `needs`, scope visibility, method return types. |
+| 2 | Signature help | Active parameter and documentation inside calls. |
+| 3 | Find references | Workspace references for project items, fields, methods and locals. |
+| 3 | Rename | Prepare-rename and workspace edits; standard-library symbols are protected. |
+| 3 | Inlay hints | Inferred types for unannotated `let` bindings and parameter-name hints for resolved calls. |
+| 3 | Code actions | Quick-fix to add a missing `needs { ... }` clause from compiler diagnostics. |
+| 3 | Semantic highlighting | LSP semantic tokens for namespaces, types, fields, variables, functions and methods. |
+| 4 | Formatter | Syntax-aware indentation, trailing-whitespace cleanup and final newline; preserves strings, comments and tokens. |
+| 4 | Debugger | `blood-lldb` DAP adapter using `lldb-dap`; source breakpoints, stepping, stack frames and locals. |
+| 4 | Test discovery | Code lenses on `test`/`prop` items run that test and report the result. |
+| 4 | Performance | Incremental open-buffer updates, one project scan, a reusable line index, cached standard library. |
+| 4 | Packaging | `scripts/package.sh`, release workflow, installer, and reproducible source archives. |
+
+### Formatter scope
+
+The formatter is deliberately conservative. It normalizes indentation using
+the parse tree, handles braces/brackets, trims trailing whitespace, preserves
+multiline `"""` strings and comments verbatim, and is idempotent. It does not
+reflow long lines or rewrite tokens.
+
+### Rename scope
+
+References and rename resolve project declarations, fields, methods and
+lexically scoped locals using the Tree-sitter syntax tree. They avoid comments
+and strings, and refuse standard-library targets. Renaming a locally shadowed
+variable affects only that binding's scope. Type-driven resolution is
+syntax-based, so highly generic or macro-generated code may need review before
+applying an edit.
 
 ## Installation (Linux)
 
-You'll need [Zed](https://zed.dev/download), Git, Clang 16+, and
+You need [Zed](https://zed.dev/download), Git, Clang 16+, and
 [Rust via rustup](https://rustup.rs/). Install the
 [Blood CLI](https://github.com/anomalyco/blood#get-started) for diagnostics,
-hover, navigation, and project commands. The prebuilt CLI is enough.
+navigation, and project commands.
 
 ### 1. Clone and run the installer
 
@@ -44,143 +72,188 @@ cd blood-zed
 The first install needs internet access. The script fetches the pinned
 [Tree-sitter grammar](https://github.com/anomalyco/tree-sitter-blood) into
 `grammars/blood/`, adds Rust's `wasm32-wasip2` target if needed, and builds
-`~/.local/bin/blood-completion`. It installs [tasks.json](tasks.json) only
-if you don't already have a Zed tasks file. Run it as your normal user.
+`~/.local/bin/blood-completion`. It installs [tasks.json](tasks.json) only if
+you do not already have a Zed tasks file. Run it as your normal user.
 
 ### 2. Load the extension in Zed
 
 1. If you previously installed the separate **Blood** syntax extension,
-   uninstall it first so only one extension registers `.blood` files.
+   uninstall it so only one extension registers `.blood` files.
 2. Press **Ctrl+Shift+P** and run **zed: install dev extension**.
-3. Select the **`blood-zed` folder** containing `extension.toml` and wait
-   for Zed to finish building the extension.
+3. Select the **`blood-zed` folder** containing `extension.toml` and wait for
+   Zed to finish building the extension.
 
-Keep `blood-zed` in place. Zed links to this folder. To update, run
-`git pull` and `./install.sh` here, then rebuild the dev extension in Zed
-and restart the language servers.
+Keep `blood-zed` in place. To update, run `git pull && ./install.sh` here,
+then rebuild the dev extension in Zed and restart the language servers.
 
-### 3. Check that it works
+### 3. Enable optional editor features in Zed
 
-Open a folder containing `package.blood` in Zed. If you need a sample
-project, run `blood new hello` in a separate directory and open `hello/`.
+Zed disables some LSP features globally by default. Add these to your Zed
+`settings.json`:
 
-Open `main.blood`. Inside `main`, type `std.sys.Stdio.` and press
-**Ctrl+Space**. You should see `write_out` with its signature and documentation.
-Both servers start automatically when Zed opens a Blood file.
-
-## Everyday use
-
-| Action | Default Linux shortcut |
-| --- | --- |
-| Show completions | **Ctrl+Space** |
-| Show signature help inside a call | **Ctrl+I** |
-| Move to the next snippet placeholder | **Tab** |
-| Open the task picker | **Alt+Shift+T** |
-
-### Snippets
-
-Type a prefix and select its [snippet](snippets/blood.json) from the
-completion menu.
-
-| Prefix | Expands to |
-| --- | --- |
-| `ns` | Namespace declaration |
-| `main` | Entry point with standard output and I/O error handling |
-| `out` | `std.sys.Stdio.write_out` call with a newline |
-| `fn` | Function with a parameter and return type |
-| `test` | Named test with an assertion |
-| `struct`, `enum` | Struct or enum declaration |
-| `for` | Range loop |
-| `match` | `Option` match with `.Some` and `.None` arms |
-
-### Build, run, and test
-
-If you already had a Zed tasks file, the installer leaves it alone. Merge
-the entries from [tasks.json](tasks.json) into `~/.config/zed/tasks.json`
-or the project's `.zed/tasks.json` to enable them.
-
-With a saved `.blood` file active, open the task picker and choose
-**Blood: Build**, **Blood: Run**, or **Blood: Test**. Each command runs in the
-active file's directory and requires `blood` on the terminal's `PATH`.
-
-## How it works and current limits
-
-- `blood lsp --stdio` is Blood's own language server. It handles diagnostics,
-  hover, definitions, symbols, and folding.
-- [`blood-completion`](completion/) is a Rust language server. It uses a
-  bundled index of standard library signatures and documentation, parses
-  the nearest Blood package with Tree-sitter, and tracks unsaved editor text.
-  The index is a snapshot and can differ from your installed compiler.
-
-Completion infers types from syntax and declarations. It can miss methods
-from traits, generic substitutions, generated definitions, and dependencies
-outside the scanned package. The compiler has the final say on whether a
-call is valid. Restart the completion server to pick up changes made outside
-Zed to unopened files.
-
-## Roadmap
-
-The following features are still open:
-
-### Phase 3: Editing and navigation
-
-- [ ] Find all references to a symbol
-- [ ] Rename symbols safely across files
-- [ ] Show inlay hints for inferred types and parameters
-- [ ] Offer code actions and quick fixes for diagnostics
-- [ ] Add semantic highlighting alongside syntax highlighting
-
-### Phase 4: Development tools and distribution
-
-- [ ] Format Blood files on demand and on save
-- [ ] Integrate a debugger with breakpoint and stepping support
-- [ ] Discover and run individual tests from the editor
-- [ ] Measure and improve indexing and completion performance on large projects
-- [ ] Package the extension and prebuilt completion server for simpler installation
-
-## Troubleshooting
-
-| Problem | What to check |
-| --- | --- |
-| Cargo cannot find `parser.c` or `scanner.c` | Run `./install.sh` from this repository. Check Git's network access to the grammar repository. |
-| Zed shows plain text | Check that **Blood Tools** is installed and the language selector says **Blood**. |
-| Highlighting works but completions are missing | Check that `~/.local/bin/blood-completion` is executable and that an older binary isn't first on `PATH`. Restart the language servers after upgrading. |
-| Completions work but diagnostics are missing | Run `blood check` in the package directory. Zed looks for `blood` on `PATH`, then in `~/.blood/bin/`. |
-| The build or run tasks are missing | Add the task entries separately and select a saved file so Zed can resolve `$ZED_DIRNAME`. |
-
-## Developer checks
-
-After building the completion server, run its Rust tests from the repository root:
-
-```sh
-cargo test --locked --release --manifest-path completion/Cargo.toml
+```json
+{
+  "inlay_hints": { "enabled": true },
+  "languages": {
+    "Blood": {
+      "semantic_tokens": "combined",
+      "format_on_save": "on",
+      "show_completions_on_input": true,
+      "show_completion_documentation": true,
+      "completions": { "lsp": true, "words": "fallback", "words_min_length": 2 }
+    }
+  }
+}
 ```
 
-The optional end-to-end checks require Node.js and the Blood CLI. They
-create and clean up temporary packages:
+`format_on_save` is optional; run **editor: format buffer** manually if you
+prefer. The extension ships semantic token style rules in
+`languages/blood/semantic_token_rules.json`.
+
+### 4. Try it
+
+Open a folder containing `package.blood` in Zed. If you need a sample, run
+`blood new hello` outside this repository and open `hello/`.
+
+- Type `std.sys.Stdio.` and press **Ctrl+Space** to see `write_out` and docs.
+- Hover a name or use **Go to Definition**.
+- Right-click a symbol → **Find All References** / **Rename Symbol**.
+- Trigger **editor: show code actions** on a missing-service error.
+- Run **Blood: Build**, **Blood: Run**, and **Blood: Test** from the task
+  picker (**Alt+Shift+T**).
+
+## Debugging Blood
+
+The extension registers the `blood-lldb` adapter and uses `lldb-dap`, which is
+installed with LLVM on most Linux systems. Build debug info with either:
 
 ```sh
-node verify.mjs native
-node verify.mjs
-node verify-tasks.mjs
+blood build --dev --symbols -o target/debug/blood-app
 ```
 
-The language server checks edit the sample document in memory. The task
-check builds a temporary package using the snippet defaults and runs all
-three commands.
+or the task **Blood: Build Debug Symbols**. Then create `.zed/debug.json` in
+your project (or open the global debug tasks via **zed: open debug tasks**):
 
-## Maintaining the standard library index
+```json
+[
+  {
+    "label": "Blood: debug package",
+    "adapter": "blood-lldb",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/target/debug/blood-app",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "build": {
+      "command": "blood",
+      "args": ["build", "--dev", "--symbols", "-o", "$ZED_WORKTREE_ROOT/target/debug/blood-app"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  }
+]
+```
 
-Only maintainers refreshing the bundled snapshot need a Blood source tree.
-After running the installer, regenerate the index from the desired `std/`
-directory, then rebuild and test before committing it:
+Press **F4** (or **debugger: start**), choose the configuration, set a
+breakpoint in a `.blood` file, and start debugging. `lldb-dap` maps frames back
+to `.blood` source lines using the symbols emitted by `--symbols`. If Zed cannot
+find the adapter, set `dap.blood-lldb.binary` to your `lldb-dap` path in
+settings. Debugging is supported on Linux with `lldb-dap`; Windows symbol
+output is not yet provided by Blood.
+
+## Test discovery and formatting
+
+`test` and `prop` declarations get **Run test: name** code lenses. The command
+runs `blood test -k name` in the project directory and reports pass/fail
+through an editor notification. The **Blood: List Tests** task runs
+`blood test --list`.
+
+Formatting is available through the language server and respects Zed's
+`format_on_save`. It formats indentation/whitespace only; it will not rewrite
+code layout or tokens.
+
+## Future Blood versions
+
+The extension is designed to keep working when Blood changes:
+
+1. **Compiler version detection.** `blood-completion` runs
+   `blood --version` at startup.
+2. **Versioned standard-library refresh.** When the installed compiler differs
+   from the bundled `0.0.28` snapshot, it runs
+   `blood map --sig --docs --json std.*` and caches the result in
+   `$XDG_CACHE_HOME/blood-zed/std-<version>.jsonl` (usually
+   `~/.cache/blood-zed/`). Future compiler changes to standard-library names,
+   signatures, and docs appear without rebuilding the binary.
+3. **Offline fallback.** If the compiler is missing, old, crashes, or returns
+   an unexpected schema, the bundled index remains active. A cached index for
+   a version is reused if a later refresh fails.
+4. **Pinned syntax grammar.** Syntax highlighting and parsing use the pinned
+   `tree-sitter-blood` revision in `extension.toml`. When upstream syntax
+   changes, update that revision (and the generated parser in the mirror),
+   run `./install.sh`, rebuild, and run the compatibility checks.
+5. **Tests.** `verify-compat.mjs` simulates a compiler that reports a new
+   version, adds a new standard-library function, verifies cache reuse when
+   the compiler cannot refresh, and verifies the bundled fallback. The GitHub
+   workflow also runs weekly so regressions are noticed.
+
+Useful development environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `BLOOD_ZED_NO_DYNAMIC_STD=1` | Force the bundled standard-library index. |
+| `BLOOD_ZED_CACHE=DIR` | Override the cache directory. |
+| `BLOOD_ZED_DEBUG=1` | Print compiler-version refresh diagnostics to stderr. |
+| `BLOOD_COMPLETION=/path/to/bin` | Point test scripts at another server binary. |
+
+## Maintainer tasks
+
+Refresh the bundled standard-library snapshot from a Blood checkout:
 
 ```sh
 completion/target/release/blood-completion --export-std /path/to/blood/std > completion/std.jsonl.new &&
   mv completion/std.jsonl.new completion/std.jsonl
 ./install.sh
-node verify.mjs
 ```
+
+Build a distributable archive (source, prebuilt completion binary, and WASM):
+
+```sh
+./install.sh
+./scripts/package.sh
+# -> dist/blood-zed-<version>-linux-x86_64.tar.gz
+```
+
+Releasing a tag `v0.2.0` runs `.github/workflows/release.yml`, which builds
+and attaches the archive to the GitHub release. `checks.yml` runs Rust tests,
+WASM compilation, language-server features, compatibility checks, snippets,
+tasks, and the debugger breakpoint test on every push and weekly.
+
+## Verification
+
+```sh
+cargo test --locked --release --manifest-path completion/Cargo.toml
+cargo clippy --locked --release --manifest-path completion/Cargo.toml --all-targets -- -D warnings
+cargo build --locked --release --target wasm32-wasip2
+node verify.mjs
+node verify.mjs native
+node verify-compat.mjs
+node verify-compat.mjs offline
+node verify-tasks.mjs
+node verify-debug.mjs
+```
+
+The scripts create and clean up disposable Blood packages; they do not modify
+your project files. `verify-debug.mjs` skips when `lldb-dap` is unavailable.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Cargo cannot find `parser.c` or `scanner.c` | Run `./install.sh` from this repository; it fetches the pinned grammar. |
+| Zed shows plain text | Check that **Blood Tools** is installed and the language selector says **Blood**; uninstall the old Blood syntax extension. |
+| Completions are missing | Check that `~/.local/bin/blood-completion` is executable and first on `PATH`; restart the language servers after rebuilding. |
+| Diagnostics or navigation are missing | Make sure `blood` is on the terminal PATH, then run `blood check` in the package directory. |
+| No inlay hints or semantic colors | Apply the Zed settings above and restart the Blood language servers. |
+| Code lenses do not run tests | Check `blood test` works in the project directory, then click **Run test: name** and inspect the notification. |
+| Debugger will not start | Ensure `lldb-dap` is on PATH, `blood build --dev --symbols` produced the binary, and `program` points at that binary. |
+| Active Blood release is not `0.0.28` | Completion will auto-refresh into the cache. For grammar syntax changes, update the pinned revision and reinstall. |
 
 ## Credits
 
