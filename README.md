@@ -32,7 +32,7 @@ compiler and keeps a bundled offline fallback (see
 | 3 | Inlay hints | Inferred types for unannotated `let` bindings and parameter-name hints for resolved calls. |
 | 3 | Code actions | Quick-fix to add a missing `needs { ... }` clause from compiler diagnostics. |
 | 3 | Semantic highlighting | LSP semantic tokens for namespaces, types, fields, variables, functions and methods. |
-| 4 | Formatter | Syntax-aware indentation, trailing-whitespace cleanup and final newline; preserves strings, comments and tokens. |
+| 4 | Formatter | Official-style four-space layout, inline braces, wrapped signatures, token spacing and blank-line grouping; preserves literals and comments. |
 | 4 | Debugger | `blood-lldb` DAP adapter using `lldb-dap`; source breakpoints, stepping, stack frames and locals. |
 | 4 | Test discovery | Code lenses on `test`/`prop` items run that test and report the result. |
 | 4 | Performance | Incremental open-buffer updates, one project scan, a reusable line index, cached standard library. |
@@ -40,11 +40,25 @@ compiler and keeps a bundled offline fallback (see
 
 ### Formatter scope
 
-The formatter is deliberately conservative. It normalizes indentation using
-the parse tree, handles braces/brackets, collapses repeated inline spaces
-outside strings and comments, trims trailing whitespace, preserves literals
-and comments verbatim, and is idempotent. It does not reflow long lines or
-rewrite tokens.
+The formatter follows Blood's canonical source layout:
+
+- Four-space indentation for blocks, parameters and continuation clauses.
+- Opening braces stay with their header (`fn ... {`, `struct ... {`,
+  `if ... {`); closing braces return to the header indent.
+- `needs` / `fails` / `from` / `where` clauses join the function signature when
+  the result fits within 100 columns; long signatures wrap clauses onto
+  4-space indented continuation lines.
+- Inline spacing is normalized around commas, colons, assignments, binary
+  operators, generics, closures and unary operators, while strings, comments
+  and typed numeric literals are preserved verbatim.
+- A blank line follows `namespace`, and top-level items are separated by one
+  blank line. Repeated blank lines collapse to one.
+
+It is idempotent and never invents or reorders tokens. For inspection or
+scripts, `blood-completion --format-stdin < file.blood` prints the formatted
+source. **Braces are not forced onto new lines and code blocks are not
+expanded**; existing multiline blocks keep their structure while indentation
+and spacing are normalized.
 
 ### Rename scope
 
@@ -168,8 +182,9 @@ through an editor notification. The **Blood: List Tests** task runs
 `blood test --list`.
 
 Formatting is available through the language server and respects Zed's
-`format_on_save`. It formats indentation/whitespace only; it will not rewrite
-code layout or tokens.
+`format_on_save`. Use `"formatter": "language_server"` in Blood's language
+settings so Zed always selects this formatter. Run **editor: format buffer**
+to format manually.
 
 ## Future Blood versions
 

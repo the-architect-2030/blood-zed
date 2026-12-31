@@ -352,6 +352,13 @@ impl Server {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--format-stdin")) {
+        use std::io::Read;
+        let mut source = String::new();
+        std::io::stdin().read_to_string(&mut source)?;
+        print!("{}", format::format_source(&source));
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--export-std")) {
         let dir = std::env::args_os()
             .nth(2)

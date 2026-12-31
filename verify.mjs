@@ -226,11 +226,36 @@ pub fn main() fails { std.sys.IoError } {
     change(ugly);
     const fmt = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
     assert.equal(fmt.length, 1);
-    assert.equal(fmt[0].newText, 'namespace test_0\npub fn main() {\n    let x = 1\n    if true {\n        let y = 2\n    }\n}\n');
+    assert.equal(fmt[0].newText, 'namespace test_0\n\npub fn main() {\n    let x = 1\n    if true {\n        let y = 2\n    }\n}\n');
     change(fmt[0].newText);
     const fmt2 = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
     assert.deepEqual(fmt2, []);
     console.log('Formatter normalized indentation and is idempotent');
+
+    const unformatted = `namespace test_0
+pub fn add(a:u64,b:u64)->u64{a+b}
+pub fn demo(values:Vec<u64>)->u64{
+let total:u64=0u64
+let text="a   b"   // keep   spaces
+for i in 0..values.len(){total=std.u64.wrapping_add(total,values[i])}
+if total>0u64{return total}else{return 0u64}
+}
+`;
+    change(unformatted);
+    const rich = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
+    assert.equal(rich.length, 1);
+    const formatted = rich[0].newText;
+    assert.match(formatted, /pub fn add\(a: u64, b: u64\) -> u64 \{ a \+ b \}/);
+    assert.match(formatted, /let total: u64 = 0u64/);
+    assert.match(formatted, /let text = "a   b" \/\/ keep   spaces/);
+    assert.match(formatted, /for i in 0\.\.values\.len\(\) \{ total = std\.u64\.wrapping_add\(total, values\[i\]\) \}/);
+    assert.match(formatted, /if total > 0u64 \{ return total \} else \{ return 0u64 \}/);
+    writeFileSync(resolve(cwd,'main.blood'), formatted);
+    execFileSync('blood',['check'],{cwd,stdio:'pipe'});
+    change(formatted);
+    const rich2 = await request('textDocument/formatting',{textDocument:{uri},options:{tabSize:4,insertSpaces:true}});
+    assert.deepEqual(rich2, []);
+    console.log('Formatter canonicalized spacing, ranges, blocks and compiled the result');
 
     writeFileSync(resolve(cwd,'main.blood'), feature);
     change(feature);
