@@ -266,6 +266,34 @@ if total>0u64{return total}else{return 0u64}
     }
     assert(messages.some(m => /Blood test 'greets' passed/.test(m.message)), JSON.stringify(messages));
     console.log('Test discovery command:', messages.find(m => /Blood test 'greets'/.test(m.message)).message.split('\n')[0]);
+
+    // Manifest completion (package.blood / workspace.blood).
+    const manifestUri = pathToFileURL(resolve(cwd,'package.blood')).href;
+    const askManifest = async (template, docUri = manifestUri) => {
+      const i = template.indexOf('|');
+      const doc = template.replace('|','');
+      send('textDocument/didOpen',{textDocument:{uri:docUri,languageId:'blood',version:1,text:doc}});
+      const res = await request('textDocument/completion',{textDocument:{uri:docUri},position:position(doc,i).position});
+      send('textDocument/didClose',{textDocument:{uri:docUri}});
+      return (Array.isArray(res) ? res : res?.items ?? []).map(item => item.label);
+    };
+    let manifest = await askManifest('Package {\n    |\n}');
+    assert(manifest.includes('deps') && manifest.includes('test_caps') && manifest.includes('windows'), manifest.join(','));
+    manifest = await askManifest('Package {\n    name: "x"\n    |\n}');
+    assert(!manifest.includes('name') && manifest.includes('entry'), manifest.join(','));
+    manifest = await askManifest('Package {\n    caps: [.|\n}');
+    assert(manifest.includes('Fs') && manifest.includes('Scheduler'), manifest.join(','));
+    manifest = await askManifest('Package {\n    deps: [Dep { name: "x", source: .|\n    }]\n}');
+    assert(manifest.includes('Workspace') && manifest.includes('Git'), manifest.join(','));
+    manifest = await askManifest('Package {\n    deps: [Dep { name: "x", source: .Git {\n        |\n    } }]\n}');
+    assert(manifest.includes('url') && manifest.includes('hash'), manifest.join(','));
+    manifest = await askManifest('Package {\n    ffi: Ffi { links: [Link {\n        |\n    }] }\n}');
+    assert(manifest.includes('target') && manifest.includes('c_sources'), manifest.join(','));
+    manifest = await askManifest('Package {\n    ffi: Ffi { common: Link {\n        |\n    } }\n}');
+    assert(manifest.includes('c_sources') && !manifest.includes('target'), manifest.join(','));
+    manifest = await askManifest('Workspace {\n    |\n}', pathToFileURL(resolve(cwd,'workspace.blood')).href);
+    assert(manifest.includes('members') && manifest.includes('toolchain'), manifest.join(','));
+    console.log('Manifest completion: package.blood and workspace.blood fields, constructors and enum words');
   }
   send('textDocument/didClose',{textDocument:{uri}});
   await request('shutdown',null);

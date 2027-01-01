@@ -1,6 +1,7 @@
 mod compat;
 mod format;
 mod index;
+mod manifest;
 mod query;
 mod refactor;
 mod syntax;
@@ -191,6 +192,13 @@ impl Server {
             serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
         let uri = p.text_document.uri;
         let (doc, file, files) = self.document_files(&uri).ok_or("Document is not open")?;
+        if !signature && manifest::is_manifest(Some(&file), &doc.text) {
+            let at = syntax::offset(&doc.text, p.position).unwrap_or(0);
+            let workspace = manifest::is_workspace(Some(&file), &doc.text);
+            return Ok(Value::Array(
+                manifest::complete(&doc.text, at, workspace).unwrap_or_default(),
+            ));
+        }
         let sources = Self::sources(files, &file, &self.std);
         let mut parser = syntax::parser();
         Ok(
