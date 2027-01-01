@@ -1,6 +1,6 @@
 id = "blood-tools"
 name = "Blood Tools"
-version = "0.2.0"
+version = "0.2.1"
 schema_version = 1
 authors = ["Blood Tools contributors"]
 description = "Blood syntax highlighting, completion, signatures, diagnostics, navigation and snippets"

@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-pub const BUNDLED_BLOOD: &str = "0.0.28";
+pub const BUNDLED_BLOOD: &str = "0.0.30";
 
 fn kind_for(kind: &str) -> Option<(lsp_types::CompletionItemKind, bool)> {
     use lsp_types::CompletionItemKind as K;
