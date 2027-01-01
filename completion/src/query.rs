@@ -474,7 +474,12 @@ pub fn answer(
                 }
             }
             let doc = format!("```blood\n{}\n```\n\n{}", s.signature, s.docs);
-            let item = json!({"label":name,"kind":kind,"detail":s.signature,"documentation":{"kind":"markdown","value":doc}});
+            let mut item = json!({"label":name,"kind":kind,"detail":s.signature,"documentation":{"kind":"markdown","value":doc}});
+            if matches!(kind, Kind::FUNCTION | Kind::METHOD) {
+                item["insertText"] = json!(format!("{name}($0)"));
+                item["insertTextFormat"] = json!(2);
+            }
+            let item = item;
             if items
                 .get(name)
                 .is_none_or(|old| old["detail"] == "namespace")

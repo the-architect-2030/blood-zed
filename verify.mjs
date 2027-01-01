@@ -112,10 +112,14 @@ pub fn demo(arg: Person) {
     const out = (await check('std.sys.Stdio.wr',['write_out'],['read_in','write_out_progress'])).find(i=>i.label==='write_out');
     console.log(out.documentation.value);
     assert.match(out.documentation.value,/Writes all/);
+    assert.equal(out.insertText, 'write_out($0)');
+    assert.equal(out.insertTextFormat, 2);
     await check('test_0.',['Person','demo']);
     await check('', ['arg','message','local','Person'],['hidden','later']);
     await check('arg.', ['name','age','greet'],['create','len']);
-    await check('local.', ['name','age','greet'],['create']);
+    const greetItems = await check('local.', ['name','age','greet'],['create']);
+    assert.equal(greetItems.find(i => i.label === 'greet').insertText, 'greet($0)');
+    assert.equal(greetItems.find(i => i.label === 'greet').insertTextFormat, 2);
     await check('message.', ['len','trim','contains'],['age']);
     await check('local.name.', ['trim','is_empty']);
     await check('local.age.', ['wrapping_add'], ['trim']);
@@ -126,7 +130,9 @@ pub fn demo(arg: Person) {
     await check('let names = ["foo"]\n    names.map { word => wo', ['word'],[],fixture.replace('|','| }'));
     await check('let x: ', ['Person','str','Vec'],['local','demo'],fixture.replace('|','| = arg'));
     await check('let s = "🚀"; message.tr', ['trim']);
-    await check('let items: Vec<str> = []\n    items.', ['push','len'],['new']);
+    const vecItems = await check('let items: Vec<str> = []\n    items.', ['push','len'],['new']);
+    assert.equal(vecItems.find(i => i.label === 'push').insertText, 'push($0)');
+    assert.equal(vecItems.find(i => i.label === 'push').insertTextFormat, 2);
     await check('std.sys.', ['Stdio'],['IoError','stdin_stat'],'namespace test_0\npub fn main() needs { | } {}');
     assert.equal((await ask('// std.'))?.length ?? 0,0);
     assert.equal((await ask('"std.'))?.length ?? 0,0);

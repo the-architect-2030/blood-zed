@@ -22,7 +22,7 @@ compiler and keeps a bundled offline fallback (see
 | --- | --- | --- |
 | 1 | Language support | Blood syntax highlighting, brackets, indentation, comment toggling, outline. |
 | 1 | Diagnostics and navigation | Compiler errors while editing, hover docs, go to definition, document/workspace symbols, folding. |
-| 1 | Completion | Standard library and project namespaces, locals, parameters, fields and methods, with signatures and docs. |
+| 1 | Completion | Standard library and project namespaces, locals, parameters, fields and methods, with signatures and docs; function/method completions insert `()` with the cursor inside. |
 | 1 | Manifest completion | `package.blood` and `workspace.blood` fields, nested constructors (`Dep`, `Grant`, `Ffi`, `Batch`, `Link`, …) and enum words (`caps`, `marks`, `trust`, `source`), excluding fields already written. |
 | 1 | Snippets | `ns`, `main`, `out`, `fn`, `test`, `struct`, `enum`, `for`, `match`. |
 | 1 | Tasks | Build, run, test, build with debug symbols, list tests. |
