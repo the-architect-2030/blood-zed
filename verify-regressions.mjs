@@ -121,6 +121,37 @@ pub fn demo() {
   assert.equal(pushItem.insertText, 'push($0)');
   console.log('Vec<T> method completion OK');
 
+  // For-loop element type and interpolation expression completion.
+  text = `namespace regress
+
+pub struct Identity { pub id: u64, pub name: str }
+
+pub fn demo() {
+    let identities: Vec<Identity> = []
+    for identity in identities {
+        identity.
+        let a = "\${identity.id}"
+        let b = "\${ide}"
+        let c = "\${identity.name}"
+        let d = "\${}"
+    }
+}
+`;
+  await change(text);
+  cursor = indexOf(text, 'identity.') + 'identity.'.length;
+  items = await request('textDocument/completion', position(text, cursor));
+  assert(items.some(x => x.label === 'id') && items.some(x => x.label === 'name'), 'for-loop receiver fields');
+  const interpVar = indexOf(text, '${ide}') + '${ide'.length;
+  items = await request('textDocument/completion', position(text, interpVar));
+  assert(items.some(x => x.label === 'identity'), `interpolation variable completion: ${items.map(x=>x.label).slice(0,20)}`);
+  const interpField = indexOf(text, '${identity.name}') + '${identity.'.length;
+  items = await request('textDocument/completion', position(text, interpField));
+  assert(items.some(x => x.label === 'name') && items.some(x => x.label === 'id'), 'interpolation field completion');
+  const interpEmpty = indexOf(text, '${}') + 2;
+  items = await request('textDocument/completion', position(text, interpEmpty));
+  assert(items.some(x => x.label === 'identity'), `empty interpolation completion: ${items.map(x=>x.label).slice(0,20)}`);
+  console.log('For-loop and interpolation completion OK');
+
   // Signature help active parameter tracks nested commas and method receiver.
   text = `namespace regress
 

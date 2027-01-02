@@ -8,8 +8,8 @@ repository = "https://github.com/the-architect-2030/blood-zed"
 snippets = ["snippets/blood.json"]
 
 [grammars.blood]
-repository = "https://github.com/anomalyco/tree-sitter-blood"
-rev = "53868306130cb4039580b2d12bf9d57684f93ab8"
+repository = "https://github.com/the-architect-2030/tree-sitter-blood"
+rev = "69b631545a98e4f5fc3227798dae36d7217f855d"
 
 [language_servers.blood-lsp]
 name = "Blood"

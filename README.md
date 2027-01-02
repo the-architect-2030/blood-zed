@@ -295,6 +295,9 @@ index was generated with the Blood 0.0.30 compiler's `blood map`/`blood show`
 output and its public docs).
 The parser comes from
 [tree-sitter-blood at 5386830](https://github.com/anomalyco/tree-sitter-blood/tree/53868306130cb4039580b2d12bf9d57684f93ab8),
-the revision pinned by Blood 0.0.30's own Zed extension.
+the revision pinned by Blood 0.0.30's own Zed extension, with one local patch
+on the [Blood Tools fork](https://github.com/the-architect-2030/tree-sitter-blood/tree/69b631545a98e4f5fc3227798dae36d7217f855d)
+exposing `${` as a named `interpolation_start` node so `${...}` bracket pairs
+highlight and match like braces.
 These upstream materials are copyright 2026 Anomaly and distributed under
 the [MIT license](LICENSE-BLOOD).

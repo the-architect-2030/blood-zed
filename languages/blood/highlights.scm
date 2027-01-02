@@ -12,6 +12,7 @@
 (escape_sequence) @string.escape
 (string_dollar) @string.escape
 (interpolation_name) @string.special
+(interpolation_expression (interpolation_start) @punctuation.bracket "}" @punctuation.bracket)
 (char) @string
 
 ;;; Numbers and booleans

@@ -342,6 +342,37 @@ mod tests {
     }
 
     #[test]
+    fn bracket_query_matches_interpolation_braces() {
+        use tree_sitter::StreamingIterator;
+        let src = "namespace t\npub fn f(x: u64) { let s = \"${x}\" }\n";
+        let mut parser = parser();
+        let tree = parser.parse(src, None).unwrap();
+        let query = tree_sitter::Query::new(
+            &parser.language().unwrap(),
+            include_str!("../../languages/blood/brackets.scm"),
+        )
+        .unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+        let mut found = false;
+        while let Some(m) = matches.next() {
+            let mut open = None;
+            let mut close = None;
+            for capture in m.captures {
+                match query.capture_names()[capture.index as usize] {
+                    "open" => open = Some(text(capture.node, src)),
+                    "close" => close = Some(text(capture.node, src)),
+                    _ => {}
+                }
+            }
+            if open == Some("${") && close == Some("}") {
+                found = true;
+            }
+        }
+        assert!(found, "interpolation pair must be matched by brackets.scm");
+    }
+
+    #[test]
     fn indent_queries_keep_outer_blocks_after_inline_calls() {
         use tree_sitter::StreamingIterator;
         let src = "namespace dwellers\npub fn main() {\n    let xs: Vec<Identity> = []\n    xs.push(Identity { id: 1, name: \"Word\" })\n\n}\n";

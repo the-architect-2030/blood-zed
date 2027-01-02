@@ -34,6 +34,7 @@ struct Query<'a> {
     ns: String,
     sources: Vec<&'a Symbols>,
     locals: BTreeMap<String, String>,
+    raw_locals: BTreeMap<String, String>,
 }
 
 impl<'a> Query<'a> {
@@ -174,7 +175,93 @@ impl<'a> Query<'a> {
         }
     }
 
+    fn generic_element(&self, raw: &str) -> String {
+        let Some(start) = raw.find('<') else {
+            return String::new();
+        };
+        let Some(end) = raw.rfind('>') else {
+            return String::new();
+        };
+        if end <= start + 1 {
+            return String::new();
+        }
+        let mut depth = 0i32;
+        let mut split = None;
+        for (i, c) in raw[start + 1..end].char_indices() {
+            match c {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    split = Some(start + 1 + i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let arg = raw[start + 1..split.unwrap_or(end)].trim();
+        if arg.is_empty() {
+            String::new()
+        } else {
+            self.resolve(&self.ns, arg)
+        }
+    }
+
+    fn iterable_element(&mut self, iterable: Node) -> String {
+        let value = text(iterable, self.src).trim();
+        if value.chars().all(|c| ident(c) || c == '.') {
+            if let Some(raw) = self.raw_locals.get(value) {
+                let ty = self.generic_element(raw);
+                if !ty.is_empty() {
+                    return ty;
+                }
+            }
+            if let Some(ty) = self.locals.get(value) {
+                if !ty.is_empty() {
+                    return ty.clone();
+                }
+            }
+        }
+        if iterable.kind() == "list_expr" {
+            if let Some(first) = children(iterable).find(|n| n.kind() != "spread") {
+                return self.infer(first);
+            }
+        }
+        for sep in ["..=", ".."] {
+            if let Some((_, right)) = value.split_once(sep) {
+                let right = right.trim();
+                if let Some(ty) = self.locals.get(right) {
+                    if !ty.is_empty() {
+                        return ty.clone();
+                    }
+                }
+                if let Some(raw) = self.raw_locals.get(right) {
+                    if !raw.is_empty() {
+                        return raw.clone();
+                    }
+                }
+                let suffix = right.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+                if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return suffix.to_owned();
+                }
+                return "u64".to_owned();
+            }
+        }
+        String::new()
+    }
+
     fn bind(&mut self, n: Node) {
+        if n.kind() == "for_expr" {
+            let name = field(n, "pattern", self.src);
+            if name.is_empty() || !name.chars().all(ident) || name == "_" {
+                return;
+            }
+            let ty = n
+                .child_by_field_name("iterable")
+                .map(|it| self.iterable_element(it))
+                .unwrap_or_default();
+            self.locals.insert(name.into(), ty);
+            return;
+        }
         let name = if n.child_by_field_name("pattern").is_some() {
             field(n, "pattern", self.src)
         } else {
@@ -183,6 +270,9 @@ impl<'a> Query<'a> {
         if name.is_empty() || !name.chars().all(ident) || name == "_" {
             return;
         }
+        let raw = n
+            .child_by_field_name("type")
+            .map(|t| text(t, self.src).to_owned());
         let ty = if let Some(t) = n.child_by_field_name("type") {
             self.resolve(&self.ns, text(t, self.src))
         } else if let Some(v) = n.child_by_field_name("value") {
@@ -190,6 +280,9 @@ impl<'a> Query<'a> {
         } else {
             String::new()
         };
+        if let Some(raw) = raw {
+            self.raw_locals.insert(name.into(), raw);
+        }
         self.locals.insert(name.into(), ty);
     }
 
@@ -292,30 +385,34 @@ pub fn answer(
     let root = tree.root_node();
     let leaf = root.descendant_for_byte_range(at, at + 1)?;
     let chain: Vec<_> = ancestors(leaf).collect();
-    if chain.iter().any(|n| {
-        matches!(
-            n.kind(),
-            "line_comment"
-                | "doc_comment"
-                | "string"
-                | "string_content"
-                | "block_string"
-                | "raw_string"
-                | "bytes_string"
-                | "c_string"
-        )
-    }) {
+    let in_interpolation = chain.iter().any(|n| n.kind() == "interpolation_expression");
+    if !in_interpolation
+        && chain.iter().any(|n| {
+            matches!(
+                n.kind(),
+                "line_comment"
+                    | "doc_comment"
+                    | "string"
+                    | "string_content"
+                    | "block_string"
+                    | "raw_string"
+                    | "bytes_string"
+                    | "c_string"
+            )
+        })
+    {
         return None;
     }
     // Unclosed strings can be recovered as an ERROR followed by a normal path.
-    if before
-        .rsplit('\n')
-        .next()?
-        .chars()
-        .fold((false, false), |(quoted, escape), c| {
-            (quoted ^ (c == '"' && !escape), c == '\\' && !escape)
-        })
-        .0
+    if !in_interpolation
+        && before
+            .rsplit('\n')
+            .next()?
+            .chars()
+            .fold((false, false), |(quoted, escape), c| {
+                (quoted ^ (c == '"' && !escape), c == '\\' && !escape)
+            })
+            .0
     {
         return None;
     }
@@ -330,6 +427,7 @@ pub fn answer(
         src: &buffer,
         sources,
         locals: BTreeMap::new(),
+        raw_locals: BTreeMap::new(),
     };
     query.scopes(&chain, at);
     if signature {
@@ -549,6 +647,7 @@ fn query_at<'a>(src: &'a str, sources: Vec<&'a Symbols>, node: Node) -> Query<'a
         src,
         sources,
         locals: BTreeMap::new(),
+        raw_locals: BTreeMap::new(),
     };
     let chain: Vec<_> = ancestors(node).collect();
     query.scopes(&chain, node.start_byte());
