@@ -277,6 +277,22 @@ pub fn demo(local: Person) {
   assert.equal(actions.length, 0);
   console.log('Existing needs code action OK');
 
+  // Keyword completion inside blocks includes try/catch and other missing heads.
+  text = 'namespace regress\n\npub fn demo() {\n    tr\n    ca\n}\n';
+  await change(text);
+  cursor = indexOf(text, 'tr') + 2;
+  items = await request('textDocument/completion', position(text, cursor));
+  assert(items.some(x => x.label === 'try'), `try missing from ${items.map(x=>x.label).slice(0,30)}`);
+  cursor = indexOf(text, 'ca') + 2;
+  items = await request('textDocument/completion', position(text, cursor));
+  assert(items.some(x => x.label === 'catch'), `catch missing from ${items.map(x=>x.label).slice(0,30)}`);
+  cursor = indexOf(text, '    ca') + 4;
+  items = await request('textDocument/completion', position(text, cursor));
+  for (const keyword of ['try','catch','defer','errdefer','fail','scope','fork','all','race','race_ok','with_timeout','quote']) {
+    assert(items.some(x => x.label === keyword), `${keyword} missing from block keywords`);
+  }
+  console.log('Keyword completion OK');
+
   // Malformed/incomplete buffers must never crash or stall the server.
   const malformed = [
     '', 'namespace', 'namespace regress\npub fn f() {', 'let s = "unterminated',
