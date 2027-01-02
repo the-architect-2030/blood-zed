@@ -1,6 +1,7 @@
 //! Project-wide navigation, safe edits, diagnostics quick fixes and semantic tokens.
 use crate::{
     index::{qualify, SourceFile, Symbols},
+    query,
     syntax::{ancestors, children, field, namespace, offset, position, range, text, LineIndex},
 };
 use lsp_types::{CompletionItemKind as Kind, Position, Url};
@@ -148,18 +149,44 @@ fn global_declaration(node: Node, src: &str, ident: Node) -> Option<String> {
                 | "variant"
         ) {
             let mut cursor = anc.walk();
-            let names: Vec<Node> = anc.children_by_field_name("name", &mut cursor).collect();
+            let names: Vec<Node> = anc
+                .children_by_field_name("name", &mut cursor)
+                .filter(|n| n.is_named())
+                .collect();
             if names
                 .iter()
                 .any(|n| n.start_byte() == ident.start_byte() && n.end_byte() == ident.end_byte())
             {
-                return Some(
-                    names
-                        .iter()
-                        .map(|n| text(*n, src))
-                        .collect::<Vec<_>>()
-                        .join("."),
-                );
+                let mut full = names
+                    .iter()
+                    .map(|n| text(*n, src))
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if matches!(anc.kind(), "field" | "variant" | "fn_item") {
+                    let mut parent = anc.parent();
+                    while let Some(p) = parent {
+                        if matches!(
+                            p.kind(),
+                            "struct_item" | "enum_item" | "service_item" | "trait_item"
+                        ) {
+                            let mut owner_cursor = p.walk();
+                            let owner: Vec<String> = p
+                                .children_by_field_name("name", &mut owner_cursor)
+                                .filter(|n| n.is_named())
+                                .map(|n| text(n, src).to_owned())
+                                .collect();
+                            if !owner.is_empty() {
+                                full = format!("{}.{}", owner.join("."), full);
+                            }
+                            break;
+                        }
+                        if matches!(p.kind(), "fn_item" | "source_file") {
+                            break;
+                        }
+                        parent = p.parent();
+                    }
+                }
+                return Some(full);
             }
             if let Some(name_node) = anc.child_by_field_name("name") {
                 if name_node.byte_range().contains(&ident.start_byte())
@@ -379,9 +406,12 @@ fn identifier_nodes<'a>(root: Node<'a>) -> Vec<Node<'a>> {
 }
 
 fn in_comment_or_string(node: Node) -> bool {
-    ancestors(node).any(|n| {
-        matches!(
-            n.kind(),
+    for anc in ancestors(node) {
+        if anc.kind() == "interpolation_expression" {
+            return false;
+        }
+        if matches!(
+            anc.kind(),
             "line_comment"
                 | "doc_comment"
                 | "string"
@@ -390,8 +420,27 @@ fn in_comment_or_string(node: Node) -> bool {
                 | "raw_string"
                 | "bytes_string"
                 | "c_string"
-        )
-    })
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn interpolation_names<'a>(root: Node<'a>) -> Vec<Node<'a>> {
+    fn walk<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+        if node.kind() == "interpolation_name" {
+            out.push(node);
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
 }
 
 fn path_info(node: Node, src: &str) -> (Option<String>, bool, bool) {
@@ -409,11 +458,18 @@ fn path_info(node: Node, src: &str) -> (Option<String>, bool, bool) {
             });
             return (None, false, is_name);
         }
+        if anc.kind() == "implicit_variant" {
+            return (None, true, false);
+        }
         if matches!(anc.kind(), "path" | "type_path") {
             let full = text(anc, src);
             let mut prefix_parts = Vec::new();
             for part in full.split('.') {
-                if part.trim() == text(node, src) && part.ends_with(&text(node, src)) {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                if part == text(node, src) {
                     let prefix = if prefix_parts.is_empty() {
                         None
                     } else {
@@ -421,7 +477,7 @@ fn path_info(node: Node, src: &str) -> (Option<String>, bool, bool) {
                     };
                     return (prefix, true, false);
                 }
-                prefix_parts.push(part.trim().to_owned());
+                prefix_parts.push(part.to_owned());
             }
             return (None, true, false);
         }
@@ -435,8 +491,73 @@ fn path_info(node: Node, src: &str) -> (Option<String>, bool, bool) {
     (None, false, false)
 }
 
+fn property_receiver_type(
+    parser: &mut tree_sitter::Parser,
+    src: &str,
+    ident: Node,
+    sources: Vec<&Symbols>,
+) -> Option<String> {
+    for anc in ancestors(ident).skip(1) {
+        if anc.kind() == "member_expr" {
+            let is_property = anc.child_by_field_name("property").is_some_and(|p| {
+                p.start_byte() == ident.start_byte() && p.end_byte() == ident.end_byte()
+            });
+            if is_property {
+                let object = anc.child_by_field_name("object")?;
+                return query::infer_node_type(
+                    parser,
+                    src,
+                    object.start_byte(),
+                    object.end_byte(),
+                    sources,
+                );
+            }
+            return None;
+        }
+        if anc.kind() == "field_initializer" {
+            let is_name = anc.child_by_field_name("name").is_some_and(|p| {
+                p.start_byte() == ident.start_byte() && p.end_byte() == ident.end_byte()
+            });
+            if is_name {
+                let ctor = anc.parent().filter(|p| p.kind() == "construct_expr")?;
+                return query::infer_node_type(
+                    parser,
+                    src,
+                    ctor.start_byte(),
+                    ctor.end_byte(),
+                    sources,
+                );
+            }
+            return None;
+        }
+        if matches!(anc.kind(), "fn_item" | "test_item" | "source_file") {
+            break;
+        }
+    }
+    None
+}
+
 fn collect_occurrences(files: &BTreeMap<PathBuf, SourceFile>, target: &Target) -> Vec<Occurrence> {
     let mut out = Vec::new();
+    let sources: Vec<&Symbols> = files.values().map(|f| &f.symbols).collect();
+    let target_symbol = target
+        .key
+        .as_deref()
+        .and_then(|key| files.values().find_map(|f| f.symbols.get(key)));
+    let target_owner = target
+        .key
+        .as_deref()
+        .and_then(|key| key.rsplit_once('.').map(|(owner, _)| owner.to_owned()));
+    let matching_owners: std::collections::BTreeSet<String> = files
+        .values()
+        .flat_map(|f| f.symbols.iter())
+        .filter(|(key, symbol)| {
+            key.rsplit('.').next() == Some(target.name.as_str())
+                && target_symbol.is_some_and(|t| t.kind == symbol.kind)
+        })
+        .filter_map(|(key, _)| key.rsplit_once('.').map(|(owner, _)| owner.to_owned()))
+        .collect();
+    let unique_owner = matching_owners.len() <= 1;
     for (path, sf) in files {
         let mut parser = crate::syntax::parser();
         let Some(tree) = parser.parse(&sf.text, None) else {
@@ -454,6 +575,10 @@ fn collect_occurrences(files: &BTreeMap<PathBuf, SourceFile>, target: &Target) -
                 continue;
             }
             if target.local_scope.is_some() {
+                let (_, _, is_property) = path_info(ident, &sf.text);
+                if is_property {
+                    continue;
+                }
                 let is_decl = is_local_declaration(ident, &sf.text, (at, ident.end_byte()));
                 let binding = if is_decl {
                     Some(at)
@@ -464,48 +589,69 @@ fn collect_occurrences(files: &BTreeMap<PathBuf, SourceFile>, target: &Target) -
                     continue;
                 }
             } else {
-                let global_decl = global_declaration(ident, &sf.text, ident).is_some();
-                if find_local_binding(root, &sf.text, at, &target.name).is_some()
-                    && !is_local_declaration(ident, &sf.text, (at, ident.end_byte()))
+                let global_decl = global_declaration(ident, &sf.text, ident);
+                let local_decl = is_local_declaration(ident, &sf.text, (at, ident.end_byte()));
+                let (prefix, is_path, is_property) = path_info(ident, &sf.text);
+                let file_ns = namespace_at(root, &sf.text, at);
+                if global_decl.is_some() {
+                    let key = global_decl.as_deref().map(|full| qualify(&file_ns, full));
+                    if target.key.is_some() && key != target.key {
+                        continue;
+                    }
+                    out.push(Occurrence {
+                        file: path.clone(),
+                        start: at,
+                        end: ident.end_byte(),
+                        is_declaration: true,
+                    });
+                    continue;
+                }
+                if !is_property
+                    && (local_decl
+                        || find_local_binding(root, &sf.text, at, &target.name).is_some())
                 {
                     continue;
                 }
-                let (prefix, is_path, is_property) = path_info(ident, &sf.text);
-                let file_ns = namespace_at(root, &sf.text, at);
-                if global_decl {
-                    // A declaration is always an occurrence of itself.
-                } else if is_property {
+                if is_property {
                     // A field/method occurrence is only valid when the target
                     // is a field or method/fn (never a bare struct/enum type).
-                    if target.key.as_deref().is_some_and(|k| {
-                        files
-                            .values()
-                            .find_map(|f| f.symbols.get(k))
-                            .is_some_and(|s| {
-                                matches!(
-                                    s.kind,
-                                    Kind::STRUCT
-                                        | Kind::ENUM
-                                        | Kind::INTERFACE
-                                        | Kind::TYPE_PARAMETER
-                                )
-                            })
+                    if target_symbol.is_some_and(|s| {
+                        matches!(
+                            s.kind,
+                            Kind::STRUCT | Kind::ENUM | Kind::INTERFACE | Kind::TYPE_PARAMETER
+                        )
                     }) {
                         continue;
                     }
+                    if let Some(owner) = target_owner.as_deref() {
+                        let inferred =
+                            property_receiver_type(&mut parser, &sf.text, ident, sources.clone());
+                        let matches_owner = match inferred.as_deref() {
+                            Some(ty) => ty == owner,
+                            None => unique_owner,
+                        };
+                        if !matches_owner {
+                            continue;
+                        }
+                    }
                 } else if let Some(prefix) = prefix {
+                    let qualified = format!("{prefix}.{}", target.name);
+                    let key_matches = target.key.as_deref().is_some_and(|key| {
+                        key == qualified || key == qualify(&file_ns, &qualified)
+                    });
                     let ns = if target.namespace.is_empty() {
-                        file_ns
+                        file_ns.clone()
                     } else {
                         target.namespace.clone()
                     };
-                    if !(prefix == ns
+                    let namespace_matches = prefix == ns
                         || prefix.starts_with(&format!("{ns}."))
-                        || ns.starts_with(&format!("{prefix}.")))
-                    {
+                        || ns.starts_with(&format!("{prefix}."));
+                    if !key_matches && !namespace_matches {
                         continue;
                     }
-                } else if !is_path || !target.namespace.is_empty() && file_ns != target.namespace {
+                } else if !is_path || (!target.namespace.is_empty() && file_ns != target.namespace)
+                {
                     continue;
                 }
             }
@@ -517,6 +663,33 @@ fn collect_occurrences(files: &BTreeMap<PathBuf, SourceFile>, target: &Target) -
                     || (target.local_scope.is_none()
                         && global_declaration(ident, &sf.text, ident).is_some()),
             });
+        }
+        if target.local_scope.is_some() {
+            for token in interpolation_names(root) {
+                let raw = text(token, &sf.text);
+                let Some(word) = raw.strip_prefix('$') else {
+                    continue;
+                };
+                if word != target.name {
+                    continue;
+                }
+                let start = token.start_byte() + 1;
+                let in_scope = scope.is_none_or(|(lo, hi)| start >= lo && start < hi);
+                if !in_scope {
+                    continue;
+                }
+                let binding = find_local_binding(root, &sf.text, start, &target.name)
+                    .map(|(binding, _)| binding);
+                if binding != target.local_binding {
+                    continue;
+                }
+                out.push(Occurrence {
+                    file: path.clone(),
+                    start,
+                    end: token.end_byte(),
+                    is_declaration: false,
+                });
+            }
         }
     }
     out.sort_by(|a, b| a.file.cmp(&b.file).then(a.start.cmp(&b.start)));
@@ -633,21 +806,62 @@ pub fn rename(
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
         || matches!(
             new_name,
-            "fn" | "let"
-                | "if"
+            "all"
+                | "as"
+                | "assert"
+                | "break"
+                | "bundle"
+                | "catch"
+                | "const"
+                | "continue"
+                | "default"
+                | "defer"
+                | "dyn"
                 | "else"
-                | "match"
-                | "for"
-                | "return"
-                | "true"
-                | "false"
-                | "pub"
-                | "priv"
-                | "struct"
                 | "enum"
-                | "test"
-                | "needs"
+                | "errdefer"
+                | "extern"
+                | "fail"
                 | "fails"
+                | "false"
+                | "fn"
+                | "for"
+                | "fork"
+                | "from"
+                | "if"
+                | "impl"
+                | "in"
+                | "is"
+                | "layer"
+                | "let"
+                | "linear"
+                | "loop"
+                | "match"
+                | "move"
+                | "mut"
+                | "needs"
+                | "priv"
+                | "prop"
+                | "provide"
+                | "pub"
+                | "quote"
+                | "race"
+                | "race_ok"
+                | "return"
+                | "scope"
+                | "self"
+                | "service"
+                | "shareable"
+                | "struct"
+                | "test"
+                | "trait"
+                | "true"
+                | "try"
+                | "type"
+                | "view"
+                | "where"
+                | "while"
+                | "with_timeout"
         )
     {
         return Err("The new name must be a valid Blood identifier.".into());
@@ -748,7 +962,21 @@ fn add_needs_edit(src: &str, diag: &Value, service: &str) -> Option<Value> {
         if text(list, src).contains(service) {
             return None;
         }
-        let at = list.end_byte().saturating_sub(1);
+        let close = list.end_byte().saturating_sub(1);
+        let open = list.start_byte().saturating_add(1);
+        if src
+            .get(open..close)
+            .is_some_and(|inner| inner.trim().is_empty())
+        {
+            return Some(json!({
+                "range": range(src, open, close),
+                "newText": format!(" {service} "),
+            }));
+        }
+        let mut at = close;
+        while at > open && src.as_bytes()[at - 1].is_ascii_whitespace() {
+            at -= 1;
+        }
         return Some(json!({
             "range": range(src, at, at),
             "newText": format!(", {service}"),

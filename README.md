@@ -263,6 +263,7 @@ cargo clippy --locked --release --manifest-path completion/Cargo.toml --all-targ
 cargo build --locked --release --target wasm32-wasip2
 node verify.mjs
 node verify.mjs native
+node verify-regressions.mjs
 node verify-compat.mjs
 node verify-compat.mjs offline
 node verify-tasks.mjs

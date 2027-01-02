@@ -23,6 +23,8 @@ jobs:
         run: cargo build --locked --release --target wasm32-wasip2
       - name: Language server feature checks
         run: node verify.mjs
+      - name: Regression and edge-case checks
+        run: node verify-regressions.mjs
       - name: Future compiler index compatibility
         run: node verify-compat.mjs
       - name: Snippets and tasks

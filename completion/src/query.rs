@@ -555,6 +555,21 @@ fn query_at<'a>(src: &'a str, sources: Vec<&'a Symbols>, node: Node) -> Query<'a
     query
 }
 
+/// Infers the type of the expression/node covering `[start, end]` in `src`.
+pub fn infer_node_type(
+    parser: &mut Parser,
+    src: &str,
+    start: usize,
+    end: usize,
+    sources: Vec<&Symbols>,
+) -> Option<String> {
+    let tree = parser.parse(src, None)?;
+    let node = tree.root_node().descendant_for_byte_range(start, end)?;
+    let query = query_at(src, sources, node);
+    let ty = query.infer(node);
+    (!ty.is_empty()).then_some(ty)
+}
+
 fn valid_ident(text: &str) -> bool {
     let mut chars = text.chars();
     chars

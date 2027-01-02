@@ -159,7 +159,7 @@ fn is_word_continue(b: u8) -> bool {
 
 const MULTI_OPS: &[&str] = &[
     "..=", "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&&", "||", "??",
-    "<<", ">>", "|=", "&=", "^=", "..", "::",
+    "|=", "&=", "^=", "..", "::",
 ];
 
 fn number_end(bytes: &[u8], start: usize) -> usize {
@@ -363,8 +363,13 @@ fn lex_line(text: &str, absolute_start: usize, protected: &[(usize, usize)]) -> 
                     }
                 }
                 if let Some(j) = matching {
-                    tokens[i].kind = Kind::Generic;
-                    tokens[j].kind = Kind::Generic;
+                    let glued_operand = tokens.get(j + 1).is_some_and(|next| {
+                        matches!(next.kind, Kind::Word | Kind::Number) && !next.space_before
+                    });
+                    if !glued_operand {
+                        tokens[i].kind = Kind::Generic;
+                        tokens[j].kind = Kind::Generic;
+                    }
                 }
             }
         }
@@ -375,6 +380,24 @@ fn lex_line(text: &str, absolute_start: usize, protected: &[(usize, usize)]) -> 
             token.kind = Kind::Op;
         }
     }
+    // Re-join shift operators after angle classification (they were split so
+    // nested generics such as `Vec<Vec<u64>>` tokenize correctly).
+    let mut merged: Vec<Tok> = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        if let Some(last) = merged.last_mut() {
+            if last.kind == Kind::Op
+                && token.kind == Kind::Op
+                && !token.space_before
+                && ((last.text == "<" && token.text == "<")
+                    || (last.text == ">" && token.text == ">"))
+            {
+                last.text.push_str(&token.text);
+                continue;
+            }
+        }
+        merged.push(token);
+    }
+    let mut tokens = merged;
     // Canonical closure/type bars: `|x|` stays tight, outer spacing follows the
     // surrounding expression. Binary `|`/`||` remain spaced operators.
     let starts_bar_expr = |index: usize, tokens: &[Tok]| -> bool {
@@ -475,7 +498,7 @@ fn space_between(prev: &Tok, cur: &Tok) -> bool {
     if matches!(cur.kind, Kind::OpenParen | Kind::OpenBracket) {
         return match prev.kind {
             Kind::Literal => true,
-            Kind::BarClose | Kind::BarPair => false,
+            Kind::BarClose | Kind::BarPair | Kind::Unary => false,
             Kind::Word
             | Kind::Number
             | Kind::CloseParen
@@ -964,6 +987,18 @@ mod tests {
     }
 
     #[test]
+    fn keeps_nested_generics_tight_and_shifts_spaced() {
+        assert_eq!(
+            format_source("pub fn f(x:Vec<Vec<Option<u64>>>)->u64{0}\n"),
+            "pub fn f(x: Vec<Vec<Option<u64>>>) -> u64 { 0 }\n"
+        );
+        assert_eq!(
+            format_source("let x=a<<b\nlet y=a>>b\n"),
+            "let x = a << b\nlet y = a >> b\n"
+        );
+    }
+
+    #[test]
     fn spaces_generics_comparisons_unary_and_closures() {
         let src = "pub fn f<T:Eq>(x:Vec<T>)->i64{if x.len()>0{-1}else{0}}\n";
         assert_eq!(
@@ -973,6 +1008,10 @@ mod tests {
         assert_eq!(
             format_source("let ok=values.filter{|x:u64|->bool{x>0}}\n"),
             "let ok = values.filter { |x: u64| -> bool { x > 0 } }\n"
+        );
+        assert_eq!(
+            format_source("let ok=!(a==b)&&-(c+1)>0\n"),
+            "let ok = !(a == b) && -(c + 1) > 0\n"
         );
     }
 
