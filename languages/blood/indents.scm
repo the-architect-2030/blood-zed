@@ -1,10 +1,19 @@
-(block) @indent
-(parameters) @indent
-(type_parameters) @indent
-(list_expr) @indent
-(match_expr) @indent
-(type_arguments) @indent
+(_
+  "{"
+  "}" @end) @indent
 
-("}" @outdent)
-("]" @outdent)
-(")" @outdent)
+(_
+  "["
+  "]" @end) @indent
+
+(_
+  "("
+  ")" @end) @indent
+
+(type_parameters
+  "<"
+  ">" @end) @indent
+
+(type_arguments
+  "<"
+  ">" @end) @indent

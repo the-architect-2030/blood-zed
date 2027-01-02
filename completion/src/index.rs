@@ -340,4 +340,30 @@ mod tests {
             tree_sitter::Query::new(&parser.language().unwrap(), query).unwrap();
         }
     }
+
+    #[test]
+    fn indent_queries_keep_outer_blocks_after_inline_calls() {
+        use tree_sitter::StreamingIterator;
+        let src = "namespace dwellers\npub fn main() {\n    let xs: Vec<Identity> = []\n    xs.push(Identity { id: 1, name: \"Word\" })\n\n}\n";
+        let tree = parser().parse(src, None).unwrap();
+        let parser = parser();
+        let query = tree_sitter::Query::new(
+            &parser.language().unwrap(),
+            include_str!("../../languages/blood/indents.scm"),
+        )
+        .unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+        let mut saw_block = false;
+        while let Some(m) = matches.next() {
+            for capture in m.captures {
+                let name = query.capture_names()[capture.index as usize];
+                assert_ne!(name, "outdent");
+                if name == "indent" && capture.node.kind() == "block" {
+                    saw_block = true;
+                }
+            }
+        }
+        assert!(saw_block);
+    }
 }
